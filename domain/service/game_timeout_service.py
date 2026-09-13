@@ -8,7 +8,7 @@ from domain.entity.player_action import PlayerAction
 from domain.repository.game_repository import GameRepository
 from utils import ensure_aware
 
-CHECK_INTERVAL = timedelta(minutes=5)
+CHECK_INTERVAL = timedelta(minutes=30)
 CLOSURE_GRACE = timedelta(minutes=30)
 logger = logging.getLogger(__name__)
 MAX_DURATION = timedelta(hours=12)
