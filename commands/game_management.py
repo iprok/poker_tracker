@@ -21,8 +21,8 @@ class GameManagement:
     async def start_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
         session = Session()
 
-        # Проверяем, есть ли незавершённая игра в базе данных
-        if "current_game_id" in context.bot_data:
+        # The web app can end a game too, so the in-memory id may be stale.
+        if "current_game_id" in context.bot_data and GameRepository(session).find_active_game():
             if update.message:
                 await update.message.reply_text("Игра уже начата!")
             session.close()

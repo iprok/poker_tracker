@@ -1,0 +1,176 @@
+"""Tournament control over HTTP: registration, seating, bust-outs and the end, on a throwaway SQLite."""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+def setUpModule():
+    global TestClient, FastAPI, sessionmaker, create_engine, engine_module
+    global build_auth, AuthSettings, TelegramOidcClient, DEV_USERS, install_error_handlers
+    global build_tournament_control_router, Tournament, DB_PATH
+    temporary = tempfile.TemporaryDirectory(prefix="poker-tournament-tests-")
+    unittest.addModuleCleanup(temporary.cleanup)
+    # Application modules read config.json on import; when this suite runs alone, give them a fake one.
+    if "config" not in sys.modules:
+        original = Path.cwd()
+        unittest.addModuleCleanup(os.chdir, original)
+        os.chdir(temporary.name)
+        Path("config.json").write_text(
+            json.dumps(
+                {
+                    "bot_token": "123456:TEST_ONLY",
+                    "channel_id": -1001,
+                    "channel_tournament_id": -1002,
+                    "chip_value": 1,
+                    "chip_count": 3000,
+                    "currency": "EUR",
+                    "timezone": "UTC",
+                    "show_summary_on_buyin": False,
+                    "show_summary_on_quit": False,
+                }
+            )
+        )
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import engine as engine_module
+    from api.auth.router import DEV_USERS, build_auth
+    from api.auth.settings import AuthSettings
+    from api.auth.telegram_oidc import TelegramOidcClient
+    from api.errors import install_error_handlers
+    from api.routes.tournament_control_routes import build_tournament_control_router
+    from domain.entity.tournament import Tournament
+
+    DB_PATH = Path(temporary.name) / "web-tournament.db"
+
+
+class TournamentApiTests(unittest.TestCase):
+    def setUp(self):
+        db = create_engine(f"sqlite:///{DB_PATH}")
+        self.addCleanup(db.dispose)
+        engine_module.Base.metadata.drop_all(db)
+        engine_module.Base.metadata.create_all(db)
+        self.Session = sessionmaker(bind=db)
+        self.dev1_id = DEV_USERS["dev1"].telegram_id
+        self.dev2_id = DEV_USERS["dev2"].telegram_id
+        self.members = {self.dev1_id, self.dev2_id}
+        self.admins = {self.dev1_id}
+        self.messages = []
+
+        settings = AuthSettings(jwt_secret="s" * 64, cookie_secure=False, dev_login_enabled=True)
+        auth = build_auth(settings, TelegramOidcClient(client_id="", client_secret="", redirect_uri=""))
+        app = FastAPI()
+        install_error_handlers(app)
+        app.include_router(auth.router)
+        app.include_router(
+            build_tournament_control_router(
+                self.Session,
+                auth.require_user,
+                lambda user_id: user_id in self.members,
+                lambda user_id: user_id in self.admins,
+                notify=self.messages.append,
+                silent_user_ids=frozenset({self.dev2_id}),
+            )
+        )
+        self.app = app
+        self.admin = self.client("dev1")
+        self.player = self.client("dev2")
+
+    def client(self, user):
+        client = TestClient(self.app)
+        self.assertEqual(client.post("/api/auth/dev-login", json={"user": user}).status_code, 200)
+        return client
+
+    def error(self, res):
+        return res.status_code, res.json()["error"]["code"]
+
+    def participants(self, body):
+        return {p["telegram_id"]: p for p in body["tournament"]["participants"]}
+
+    def test_requires_login(self):
+        self.assertEqual(TestClient(self.app).get("/api/tournament").status_code, 401)
+
+    def test_nothing_active_until_registration_opens(self):
+        body = self.player.get("/api/tournament").json()
+        self.assertIsNone(body["tournament"])
+        self.assertEqual(body["me"], {"user_id": self.dev2_id, "can_act": True, "is_admin": False})
+        self.assertEqual(self.error(self.player.post("/api/tournament/join")), (409, "tournament_rule"))
+
+    def test_only_admins_manage(self):
+        for path in ("start", "shuffle", "end", f"kick/{self.dev1_id}"):
+            self.assertEqual(
+                self.error(self.player.post(f"/api/tournament/{path}")), (403, "not_admin"), path
+            )
+        with self.Session() as session:
+            self.assertEqual(session.query(Tournament).count(), 0)
+
+    def test_non_members_cannot_join(self):
+        self.admin.post("/api/tournament/start")
+        self.members.discard(self.dev2_id)
+        self.assertFalse(self.player.get("/api/tournament").json()["me"]["can_act"])
+        self.assertEqual(self.error(self.player.post("/api/tournament/join")), (403, "not_member"))
+
+    def test_registration_and_cancel_before_start(self):
+        self.admin.post("/api/tournament/start")
+        self.assertEqual(self.player.post("/api/tournament/join").status_code, 200)
+        self.assertEqual(self.error(self.player.post("/api/tournament/join")), (409, "tournament_rule"))
+
+        body = self.player.post("/api/tournament/leave").json()
+        self.assertEqual(body["tournament"]["participants"], [])
+        self.assertEqual(body["tournament"]["status"], "Pending")
+
+    def test_full_tournament(self):
+        self.assertEqual(self.admin.post("/api/tournament/start").status_code, 200)
+        self.admin.post("/api/tournament/join")
+        self.player.post("/api/tournament/join")
+
+        body = self.admin.post("/api/tournament/shuffle").json()
+        self.assertEqual(body["tournament"]["status"], "Active")
+        seats = {(p["table_number"], p["position_number"]) for p in self.participants(body).values()}
+        self.assertEqual(seats, {(1, 1), (1, 2)})
+        self.assertEqual(self.error(self.player.post("/api/tournament/join")), (409, "tournament_rule"))
+
+        res = self.admin.post("/api/tournament/end")
+        self.assertEqual(self.error(res), (409, "tournament_rule"))
+        self.assertIn("в игре ещё 2", res.json()["error"]["message"])
+
+        self.player.post("/api/tournament/leave")
+        body = self.admin.post(f"/api/tournament/kick/{self.dev1_id}").json()
+        ranks = {tid: p["rank"] for tid, p in self.participants(body).items()}
+        self.assertEqual(ranks, {self.dev2_id: 2, self.dev1_id: 1})
+
+        body = self.admin.post("/api/tournament/end").json()
+        self.assertIsNone(body["tournament"])
+        with self.Session() as session:
+            self.assertIsNotNone(session.query(Tournament).one().end_time)
+
+    def test_end_refuses_with_registered_players(self):
+        self.admin.post("/api/tournament/start")
+        self.player.post("/api/tournament/join")
+        res = self.admin.post("/api/tournament/end")
+        self.assertIn("зарегистрировано 1", res.json()["error"]["message"])
+        self.admin.post(f"/api/tournament/kick/{self.dev2_id}")
+        self.assertIsNone(self.admin.post("/api/tournament/end").json()["tournament"])
+
+    def test_only_one_open_tournament(self):
+        self.admin.post("/api/tournament/start")
+        self.assertEqual(self.error(self.admin.post("/api/tournament/start")), (409, "tournament_rule"))
+
+    def test_channel_is_notified_except_for_silent_users(self):
+        self.admin.post("/api/tournament/start")
+        self.admin.post("/api/tournament/join")
+        self.player.post("/api/tournament/join")
+        self.admin.post("/api/tournament/shuffle")
+        self.assertEqual(len(self.messages), 3)
+        self.assertIn("Регистрация на 🏆 <b>Турнир #1</b> открыта", self.messages[0])
+        self.assertIn("Стол №1", self.messages[2])
+
+
+if __name__ == "__main__":
+    unittest.main()
