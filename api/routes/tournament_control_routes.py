@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from html import escape
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from pydantic import BaseModel
@@ -24,6 +24,7 @@ from domain.use_cases.Tournament.kick_player_use_case import KickPlayerUseCase
 from domain.use_cases.Tournament.register_player_use_case import RegisterPlayerUseCase
 from domain.use_cases.Tournament.shuffle_players_use_case import ShufflePlayersUseCase
 from domain.use_cases.Tournament.start_tournament_use_case import StartTournamentUseCase
+from engine import begin_immediate
 
 Notify = Callable[[str], None]
 
@@ -37,6 +38,21 @@ class TournamentMeOut(BaseModel):
 class TournamentEnvelope(BaseModel):
     me: TournamentMeOut
     tournament: TournamentDetailResponse | None
+
+
+Stage = Literal["registration", "running"]
+
+
+class TournamentActionIn(BaseModel):
+    """What the confirmation was opened for: the same action means something else at another
+    stage (leave cancels a registration but records a bust-out once seated)."""
+
+    tournament_id: int
+    stage: Stage
+
+
+def stage_of(tournament: Any) -> Stage:
+    return "running" if tournament.is_tournament_started() else "registration"
 
 
 class UseCases:
@@ -81,7 +97,7 @@ def build_tournament_control_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/tournament", tags=["Tournament control"])
     CurrentUser = Annotated[SessionUser, user_dependency]
-    # Use cases read then write without a transaction: two taps must not both pass the checks.
+    # Two taps in this process queue here instead of waiting on SQLite's lock in the event loop.
     write_lock = asyncio.Lock()
 
     def envelope(session: Session, user: SessionUser) -> TournamentEnvelope:
@@ -105,6 +121,7 @@ def build_tournament_control_router(
         user: SessionUser,
         run: Callable[[UseCases], Awaitable[str | None]],
         tasks: BackgroundTasks,
+        expected: TournamentActionIn | None = None,
         admin: bool = False,
     ) -> TournamentEnvelope:
         if admin and not is_admin(user.telegram_id):
@@ -113,6 +130,19 @@ def build_tournament_control_router(
             raise forbid("not_member", "Действие доступно только участникам группы.")
         async with write_lock:
             with session_factory() as session:
+                # The bot runs the same use cases in another process.
+                begin_immediate(session)
+                if expected is not None:
+                    active = TournamentRepository(session).find_active_tournament()
+                    if (
+                        active is None
+                        or active.id != expected.tournament_id
+                        or stage_of(active) != expected.stage
+                    ):
+                        raise conflict(
+                            "tournament_changed",
+                            "Турнир изменился, пока было открыто подтверждение. Проверьте и повторите.",
+                        )
                 try:
                     text = await run(UseCases(session))
                 except RuntimeError as exc:
@@ -141,7 +171,9 @@ def build_tournament_control_router(
         return await act(user, run, tasks, admin=True)
 
     @router.post("/join")
-    async def join(user: CurrentUser, tasks: BackgroundTasks) -> TournamentEnvelope:
+    async def join(
+        body: TournamentActionIn, user: CurrentUser, tasks: BackgroundTasks
+    ) -> TournamentEnvelope:
         async def run(uc: UseCases) -> str:
             action = await uc.register.execute(player_data(user))
             player = action.get_player()
@@ -150,10 +182,12 @@ def build_tournament_control_router(
                 "зарегистрирован в турнире (веб)!"
             )
 
-        return await act(user, run, tasks)
+        return await act(user, run, tasks, body)
 
     @router.post("/leave")
-    async def leave(user: CurrentUser, tasks: BackgroundTasks) -> TournamentEnvelope:
+    async def leave(
+        body: TournamentActionIn, user: CurrentUser, tasks: BackgroundTasks
+    ) -> TournamentEnvelope:
         async def run(uc: UseCases) -> str:
             action = await uc.eliminate.execute(player_data(user))
             if action is None:
@@ -167,10 +201,12 @@ def build_tournament_control_router(
                 f"{place(action.rank)}\n⏱️ Время в игре: {action.get_duration_str()}"
             )
 
-        return await act(user, run, tasks)
+        return await act(user, run, tasks, body)
 
     @router.post("/shuffle")
-    async def shuffle(user: CurrentUser, tasks: BackgroundTasks) -> TournamentEnvelope:
+    async def shuffle(
+        body: TournamentActionIn, user: CurrentUser, tasks: BackgroundTasks
+    ) -> TournamentEnvelope:
         async def run(uc: UseCases) -> str:
             result = await uc.shuffle.execute()
             lines = [
@@ -186,10 +222,12 @@ def build_tournament_control_router(
                 lines.append("")
             return "\n".join(lines)
 
-        return await act(user, run, tasks, admin=True)
+        return await act(user, run, tasks, body, admin=True)
 
     @router.post("/kick/{telegram_id}")
-    async def kick(telegram_id: int, user: CurrentUser, tasks: BackgroundTasks) -> TournamentEnvelope:
+    async def kick(
+        telegram_id: int, body: TournamentActionIn, user: CurrentUser, tasks: BackgroundTasks
+    ) -> TournamentEnvelope:
         async def run(uc: UseCases) -> str:
             player, action = await uc.kick.execute(telegram_id)
             if action is None:
@@ -203,10 +241,12 @@ def build_tournament_control_router(
                 f"⏱️ Время в игре: {action.get_duration_str()}"
             )
 
-        return await act(user, run, tasks, admin=True)
+        return await act(user, run, tasks, body, admin=True)
 
     @router.post("/end")
-    async def end(user: CurrentUser, tasks: BackgroundTasks) -> TournamentEnvelope:
+    async def end(
+        body: TournamentActionIn, user: CurrentUser, tasks: BackgroundTasks
+    ) -> TournamentEnvelope:
         async def run(uc: UseCases) -> str:
             active = uc.tournaments.find_active_tournament()
             if active:
@@ -225,6 +265,6 @@ def build_tournament_control_router(
             tournament = await uc.end.execute(player_data(user))
             return f"🛑 Турнир завершён.\n⏱️ Длительность: {tournament.get_duration_str()}"
 
-        return await act(user, run, tasks, admin=True)
+        return await act(user, run, tasks, body, admin=True)
 
     return router

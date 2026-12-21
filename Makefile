@@ -16,8 +16,10 @@ linter:
 webserver:
 	@echo "Running uvicorn..."
 	uvicorn asgi:app --host 0.0.0.0 --port 8000
+frontend: ## Build the PWA the API serves under /app/ (run after every update, before the API)
+	cd frontend && npm ci && npm run build
 
 PYTHON ?= python3
-.PHONY: test
+.PHONY: test frontend
 test: ## Run isolated Telegram cash-game tests
 	$(PYTHON) -m unittest discover -s tests -v

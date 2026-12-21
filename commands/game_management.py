@@ -1,10 +1,9 @@
 from datetime import datetime, timezone
-from engine import Session
+from engine import Session, begin_immediate
 from telegram import Update, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove
 from domain.entity.game import Game
 from domain.entity.player_action import PlayerAction
 from domain.repository.game_repository import GameRepository
-from domain.repository.player_action_repository import PlayerActionRepository
 from domain.service.message_sender import MessageSender
 from telegram.ext import ContextTypes
 from decorators import restrict_to_members_and_private
@@ -19,46 +18,48 @@ class GameManagement:
     @staticmethod
     @restrict_to_members_and_private
     async def start_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        session = Session()
+        # Telegram is called before the write transaction: it holds SQLite's write lock.
+        user_info = (
+            await get_user_info(update.effective_user.id, context)
+            if update.effective_user
+            else None
+        )
 
-        # The web app can end a game too, so the in-memory id may be stale.
-        if "current_game_id" in context.bot_data and GameRepository(session).find_active_game():
-            if update.message:
-                await update.message.reply_text("Игра уже начата!")
-            session.close()
-            return
+        with Session() as session:
+            # One active game: the check and the insert must not interleave with the web.
+            begin_immediate(session)
+            current_game = GameRepository(session).find_active_game()
+            if current_game is None:
+                now = datetime.now(timezone.utc)
+                new_game = Game(start_time=now)
+                session.add(new_game)
+                session.flush()
+                if update.effective_user:
+                    session.add(
+                        PlayerAction(
+                            game_id=new_game.id,
+                            user_id=update.effective_user.id,
+                            username=user_info,
+                            action="start_game",
+                            timestamp=now,
+                        )
+                    )
+                session.commit()
+                game_id = new_game.id
+            else:
+                game_id = current_game.id
 
-        current_game = GameRepository(session).find_active_game()
-
-        if current_game:
-            context.bot_data["current_game_id"] = current_game.id
+        if current_game is not None:
+            # The web app can end and start games too, so the in-memory id may be stale.
+            restored = context.bot_data.get("current_game_id") != game_id
+            context.bot_data["current_game_id"] = game_id
             if update.message:
                 await update.message.reply_text(
-                    "Игра уже начата! Это восстановленная игра."
+                    "Игра уже начата! Это восстановленная игра." if restored else "Игра уже начата!"
                 )
-            session.close()
             return
 
-        new_game = Game(start_time=datetime.now(timezone.utc))
-        GameRepository(session).save(new_game)
-
-        # Сохраняем game_id в контексте бота
-        context.bot_data["current_game_id"] = new_game.id
-
-        # Логируем старт игры
-        if update.effective_user:
-            user_info = await get_user_info(update.effective_user.id, context)
-            action = PlayerAction(
-                game_id=new_game.id,
-                user_id=update.effective_user.id,
-                username=user_info,
-                action="start_game",
-                timestamp=datetime.now(timezone.utc),
-            )
-
-            PlayerActionRepository(session).save(action)
-
-        session.close()
+        context.bot_data["current_game_id"] = game_id
         if update.message:
             await update.message.reply_text("Игра начата! Закупки открыты.")
         await context.bot.send_message(CHANNEL_ID, "Игра начата! Закупки открыты.")
@@ -66,33 +67,36 @@ class GameManagement:
     @staticmethod
     @restrict_to_members_and_private
     async def end_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        session = Session()
-        current_game = GameRepository(session).find_active_game()
-        if not current_game:
+        user_info = (
+            await get_user_info(update.effective_user.id, context)
+            if update.effective_user
+            else None
+        )
+
+        with Session() as session:
+            begin_immediate(session)
+            current_game = GameRepository(session).find_active_game()
+            if current_game is not None:
+                now = datetime.now(timezone.utc)
+                current_game.end_time = now  # type: ignore
+                if update.effective_user:
+                    session.add(
+                        PlayerAction(
+                            game_id=current_game.id,
+                            user_id=update.effective_user.id,
+                            username=user_info,
+                            action="end_game",
+                            timestamp=now,
+                        )
+                    )
+                session.commit()
+
+        context.bot_data.pop("current_game_id", None)
+        if current_game is None:
             if update.message:
                 await update.message.reply_text("Игра не начата.")
-            session.close()
             return
 
-        current_game.end_time = datetime.now(timezone.utc)  # type: ignore
-        GameRepository(session).save(current_game)
-
-        # Удаляем текущий game_id из контекста
-        context.bot_data.pop("current_game_id", None)
-
-        # Логируем завершение игры
-        if update.effective_user:
-            user_info = await get_user_info(update.effective_user.id, context)
-            action = PlayerAction(
-                game_id=current_game.id,
-                user_id=update.effective_user.id,
-                username=user_info,
-                action="end_game",
-                timestamp=datetime.now(timezone.utc),
-            )
-            PlayerActionRepository(session).save(action)
-
-        session.close()
         if update.message:
             await update.message.reply_text("Игра завершена.")
 

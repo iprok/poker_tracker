@@ -6,6 +6,16 @@ import { registerResettable } from './registry'
 
 export type GameAction = 'start' | 'buyin' | 'quit' | 'ludoman' | 'end'
 
+/** С чем открыто подтверждение: см. `gameService`. */
+export interface ActionTarget {
+  /** null — игры не было (старт). */
+  gameId: number | null
+  operationId: string
+}
+
+/** Ответы, после которых подтверждение устарело: экран надо обновить и спросить заново. */
+export const STALE_GAME_CODES = new Set(['game_changed', 'no_active_game', 'game_already_started'])
+
 export const useGameStore = defineStore('game', () => {
   const state = shallowRef<GameEnvelope | null>(null)
   const isLoading = ref(false)
@@ -45,17 +55,20 @@ export const useGameStore = defineStore('game', () => {
   }
 
   /** `value` — фишки для выхода и добора, число закупов для закупа. */
-  async function run(action: GameAction, value = 0): Promise<void> {
+  async function run(action: GameAction, value: number, target: ActionTarget): Promise<void> {
     if (pending.value) return
     pending.value = action
     version++
     try {
+      const { operationId } = target
+      // Без игры сервер ответит no_active_game: 0 не совпадает ни с одной игрой
+      const gameId = target.gameId ?? 0
       const call = {
         start: () => gameService.start(),
-        buyin: () => gameService.buyin(Math.max(1, value)),
-        quit: () => gameService.quit(value),
-        ludoman: () => gameService.ludoman(value),
-        end: () => gameService.end(),
+        buyin: () => gameService.buyin(gameId, Math.max(1, value), operationId),
+        quit: () => gameService.quit(gameId, value, operationId),
+        ludoman: () => gameService.ludoman(gameId, value, operationId),
+        end: () => gameService.end(gameId),
       }[action]
       state.value = await call()
       error.value = null

@@ -75,9 +75,10 @@ describe('tournament store', () => {
   it('kicks by telegram id and refuses a kick without one', async () => {
     vi.mocked(api.kick).mockResolvedValue(envelope('Active', [entry(9, 'Eliminated')]))
     const store = useTournamentStore()
-    await store.run('kick', 9)
-    expect(api.kick).toHaveBeenCalledWith(9)
-    await expect(store.run('kick')).rejects.toThrow()
+    const seen = { tournament_id: 3, stage: 'running' as const }
+    await store.run('kick', seen, 9)
+    expect(api.kick).toHaveBeenCalledWith(9, seen)
+    await expect(store.run('kick', seen)).rejects.toThrow()
     expect(store.pending).toBeNull()
   })
 
@@ -85,12 +86,32 @@ describe('tournament store', () => {
     let resolve!: (v: TournamentEnvelope) => void
     vi.mocked(api.join).mockReturnValue(new Promise((r) => (resolve = r)))
     const store = useTournamentStore()
-    const first = store.run('join')
-    await store.run('join')
+    const seen = { tournament_id: 3, stage: 'registration' as const }
+    const first = store.run('join', seen)
+    await store.run('join', seen)
     resolve(envelope('Pending', [entry(ME, 'Registered')]))
     await first
     expect(api.join).toHaveBeenCalledTimes(1)
     expect(store.myEntry?.status).toBe('Registered')
+  })
+
+  it('remembers the tournament and stage on screen for confirmations', async () => {
+    vi.mocked(api.current).mockResolvedValueOnce(envelope('Pending', [entry(ME, 'Registered')]))
+    const store = useTournamentStore()
+    expect(store.target).toBeNull()
+    await store.refresh()
+    expect(store.target).toEqual({ tournament_id: 3, stage: 'registration' })
+    vi.mocked(api.current).mockResolvedValueOnce(envelope('Active', [entry(ME, 'Active')]))
+    await store.refresh()
+    expect(store.target).toEqual({ tournament_id: 3, stage: 'running' })
+  })
+
+  it('sends the remembered stage with leave, so a stale cancel is refused', async () => {
+    vi.mocked(api.leave).mockRejectedValue(new ApiError(409, 'tournament_changed', 'x'))
+    const store = useTournamentStore()
+    const seen = { tournament_id: 3, stage: 'registration' as const }
+    await expect(store.run('leave', seen)).rejects.toMatchObject({ code: 'tournament_changed' })
+    expect(api.leave).toHaveBeenCalledWith(seen)
   })
 
   it('shows the rule text the server sends for tournament conflicts', () => {

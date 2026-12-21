@@ -44,6 +44,7 @@ const envelope = (
     ludoman_amount: 0,
   },
 })
+const target = { gameId: 1, operationId: 'op-1' }
 const line = (userId: number, inGame: boolean, buyins: number) => ({
   user_id: userId,
   name: `P${userId}`,
@@ -77,18 +78,21 @@ describe('game store', () => {
   it('sends the quit amount and stores the answer', async () => {
     vi.mocked(gameService.quit).mockResolvedValue(envelope([line(7, false, 1)]))
     const store = useGameStore()
-    await store.run('quit', 4500)
-    expect(gameService.quit).toHaveBeenCalledWith(4500)
+    await store.run('quit', 4500, target)
+    expect(gameService.quit).toHaveBeenCalledWith(1, 4500, 'op-1')
     expect(store.myLine?.in_game).toBe(false)
     expect(store.pending).toBeNull()
   })
 
-  it('sends the chosen number of buy-ins, one by default', async () => {
+  it('sends the chosen number of buy-ins, at least one', async () => {
     vi.mocked(gameService.buyin).mockResolvedValue(envelope([line(7, true, 4)]))
     const store = useGameStore()
-    await store.run('buyin', 3)
-    await store.run('buyin')
-    expect(vi.mocked(gameService.buyin).mock.calls).toEqual([[3], [1]])
+    await store.run('buyin', 3, target)
+    await store.run('buyin', 0, { gameId: 1, operationId: 'op-2' })
+    expect(vi.mocked(gameService.buyin).mock.calls).toEqual([
+      [1, 3, 'op-1'],
+      [1, 1, 'op-2'],
+    ])
     expect(store.myLine?.buyin_count).toBe(4)
   })
 
@@ -96,8 +100,8 @@ describe('game store', () => {
     let resolve!: (v: GameEnvelope) => void
     vi.mocked(gameService.buyin).mockReturnValue(new Promise((r) => (resolve = r)))
     const store = useGameStore()
-    const first = store.run('buyin')
-    await store.run('buyin')
+    const first = store.run('buyin', 1, target)
+    await store.run('buyin', 1, target)
     resolve(envelope([line(7, true, 1)]))
     await first
     expect(gameService.buyin).toHaveBeenCalledTimes(1)
@@ -109,7 +113,7 @@ describe('game store', () => {
     vi.mocked(gameService.buyin).mockResolvedValue(envelope([line(7, true, 2)]))
     const store = useGameStore()
     const poll = store.refresh()
-    await store.run('buyin')
+    await store.run('buyin', 1, target)
     resolvePoll(envelope([line(7, true, 1)]))
     await poll
     expect(store.myLine?.buyin_count).toBe(2)
@@ -120,9 +124,18 @@ describe('game store', () => {
     vi.mocked(gameService.quit).mockRejectedValue(new ApiError(409, 'no_buyin', 'x'))
     const store = useGameStore()
     await store.refresh()
-    await expect(store.run('quit', 0)).rejects.toMatchObject({ code: 'no_buyin' })
+    await expect(store.run('quit', 0, target)).rejects.toMatchObject({ code: 'no_buyin' })
     expect(store.game?.id).toBe(1)
     expect(store.pending).toBeNull()
+  })
+
+  it('ends exactly the game the confirmation was opened for', async () => {
+    vi.mocked(gameService.end).mockRejectedValue(new ApiError(409, 'game_changed', 'x'))
+    const store = useGameStore()
+    await expect(store.run('end', 0, { gameId: 15, operationId: 'op-1' })).rejects.toMatchObject({
+      code: 'game_changed',
+    })
+    expect(gameService.end).toHaveBeenCalledWith(15)
   })
 
   it('keeps showing the table when a background poll fails', async () => {

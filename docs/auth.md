@@ -18,6 +18,14 @@ Every `/api/*` data endpoint requires a session. The frontend sends users withou
 
 `frontend_origins` (top level) lists the origins allowed by CORS.
 
+`cookie_secure` and `dev_login_enabled` must be JSON `true` / `false`. Anything else, e.g. a quoted `"false"`, stops the API with a configuration error: `bool("false")` is true in Python and would quietly turn on the admin dev login.
+
+## Updating and running
+
+1. Pull the code, add `auth.jwt_secret` to `config.json` (at least 32 characters: `openssl rand -hex 32`). The API refuses to start without it.
+2. Build the web app: `make frontend` (`npm ci && npm run build` in `frontend/`). Neither `make up` nor the Docker image builds it, and without `frontend/dist` the API answers `/` with 503 and `/app/` with 404. Rebuild after every update, or the API keeps serving the old build.
+3. Start or restart the API and the bot (`make up`). On start both create missing tables; existing ones and their data are left as they are.
+
 ## Local development
 
 Set `"cookie_secure": false` and `"dev_login_enabled": true`. Then open http://localhost:8000/app/ and click **Dev1**, **Dev2** or **Dev3**.
@@ -45,9 +53,15 @@ Sessions are stateless JWTs. Logout clears the cookie on that device only; rotat
 
 ## Cash game from the web
 
-The **Игра** tab (`/app/`) uses `/api/game` (`GET` state, `POST /start`, `/buyin`, `/quit {"chips": N}`, `/end`) and enforces the bot's rules: one active game, a buy-in of `chip_count` chips, quits in multiples of half a buy-in and never more than the bank holds.
+The **Игра** tab (`/app/`) uses `/api/game` (`GET` state, `POST /start`, `/buyin`, `/quit`, `/ludoman`, `/end`) and enforces the bot's rules: one active game, a buy-in of `chip_count` chips, quits in multiples of half a buy-in and never more than the bank holds.
 
-Buy-in size: `POST /buyin {"count": N}` records N standard buy-ins (`chip_count` chips for `chip_value` each) in one transaction, 1 ≤ N ≤ `max_buyins_at_once` from `config.json` (default 10, i.e. 3000–30000 chips); without a body it is one buy-in. N rows rather than one big row keep every count — players' buy-ins, stats, Club, the bot's reports — in units of a standard buy-in. Out of range → `422 buyin_count_out_of_range`. The web picks N with a slider (`rules.max_buyins` in `GET /api/game`). The bot still records one buy-in per command.
+Every action but `/start` names the game its confirmation was opened for: `{"game_id": N, ...}`. If another game is active by then (the game was ended and a new one started from another phone or the bot), the server writes nothing and returns `409 game_changed`; without an active game it is `409 no_active_game`. The app then closes the confirmation, refreshes the screen and lets the player decide again.
+
+`/buyin`, `/quit` and `/ludoman` also take an optional `operation_id` (8–64 characters). The app makes one when a confirmation opens and keeps it while the confirmation stays open after a lost response, so confirming again repeats the same operation: if it was already recorded, the server returns the current state without writing or announcing it again. After an answer from the server (the action was refused) the app starts a new operation. Recorded ids live in the `web_operations` table.
+
+Bot and API are separate processes over one SQLite file. Each write (web and bot: start, buy-in, Ludoman top-up, quit, end) runs its checks and the insert in one transaction that starts with `BEGIN IMMEDIATE` (`engine.begin_immediate`), so two quits cannot both pass the same bank check. Telegram calls (names, group messages) happen outside that transaction.
+
+Buy-in size: `POST /buyin {"game_id": G, "count": N}` records N standard buy-ins (`chip_count` chips for `chip_value` each) in one transaction, 1 ≤ N ≤ `max_buyins_at_once` from `config.json` (default 10, i.e. 3000–30000 chips). N rows rather than one big row keep every count — players' buy-ins, stats, Club, the bot's reports — in units of a standard buy-in. Out of range → `422 buyin_count_out_of_range`. The web picks N with a slider (`rules.max_buyins` in `GET /api/game`). The bot still records one buy-in per command.
 
 Quit cap: one quit takes at most `max_quit_chips` from `config.json` (default 60000); more → `422 chips_exceed_max`, checked before the bank limit. The quit slider always spans 0 to this cap. A bigger stack leaves in several quits: a quit needs a buy-in in the game, not a seat at the table. The bot's quit command has no such cap.
 
@@ -76,6 +90,8 @@ The **Турниры** tab (`/app/tournaments`) uses `/api/tournament` over the 
 | `POST /kick/{telegram_id}` | admin | remove a registered player, or bust a player out during the game |
 | `POST /end` | admin | close the tournament once every place is assigned (or nobody registered) |
 
+Every action but `/start` names what its confirmation was opened for: `{"tournament_id": N, "stage": "registration" | "running"}`. The same action means different things at different stages (`/leave` cancels a registration before the seating and records a bust-out with a place after it), so if the open tournament or its stage differs, the server writes nothing and returns `409 tournament_changed`; the app refreshes and asks again.
+
 The navigation shows a gold dot on **Турниры** while registration is open or the tournament runs, like the dot on **Игра** for an active game; the layout loads both states once on start, and each tab keeps polling its own.
 
 Admins are `admin_ids` from `config.json`; an empty list means everyone, as in the bot. With dev login on, Dev1 counts as an admin and Dev2 is a plain player, so both roles can be tried locally (unless `admin_ids` is empty: then everyone is an admin).
@@ -86,5 +102,5 @@ Actions are announced in `channel_tournament_id`, except those by dev users. The
 
 **Статистика** has two views: **Игроки** (the cash-game table of everyone) and **Моя статистика** — the signed-in player's own results, cash game and tournaments shown separately. Both views share the period selector.
 
-- Cash game: computed in the browser from `GET /api/stats/{user_id}/actions` with the same rules as the players table (profit, ROI, games, buy-ins, ROI by day), plus win streaks: the current and the best run of games finished in profit (quits − buy-ins > 0; break-even or a loss ends it). Also the biggest win and the biggest loss in a single game (quits − buy-ins of that game, with its date; a tie keeps the earlier game). The game still in progress is left out of streaks and records because it has no result yet.
+- Cash game: computed in the browser from `GET /api/stats/{user_id}/actions` with the same rules as the players table (profit, ROI, games, buy-ins, ROI by day), plus win streaks: the current and the best run of games finished in profit (quits − buy-ins > 0; break-even or a loss ends it). Also the biggest win and the biggest loss in a single game (quits − buy-ins of that game, with its date; a tie keeps the earlier game). The game still in progress is left out of streaks and records because it has no result yet. The period keeps or drops whole games by their evening (the local date of the game's first action, shifted by 6 hours, as in Club), so a quit after midnight stays with its buy-ins.
 - Tournaments: `GET /api/stats/me/tournaments` (any logged-in user, only their own data, newest first, at most 500) returns finished tournaments where the player has a place: `rank`, `total_players`, `duration_seconds`. Tournaments have no money, so the web shows places instead of profit: played, wins, top-3 finishes, average and best place, share of opponents outlasted, average time in game, the current and the best run of 1st places, and the latest results. A tournament counts in the period by its end time; streaks are counted inside the selected period too.

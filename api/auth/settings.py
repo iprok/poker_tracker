@@ -2,6 +2,14 @@ from dataclasses import dataclass
 from typing import Any
 
 
+def _flag(raw: dict[str, Any], key: str, default: bool) -> bool:
+    # bool("false") is True: a quoted value would silently turn on the admin dev login.
+    value = raw.get(key, default)
+    if not isinstance(value, bool):
+        raise RuntimeError(f'config.json: "auth.{key}" must be true or false without quotes')
+    return value
+
+
 @dataclass(frozen=True)
 class AuthSettings:
     jwt_secret: str
@@ -43,8 +51,8 @@ class AuthSettings:
             telegram_client_secret=str(raw.get("telegram_client_secret", "")),
             telegram_redirect_uri=str(raw.get("telegram_redirect_uri", "")),
             jwt_ttl_days=int(raw.get("jwt_ttl_days", 30)),
-            cookie_secure=bool(raw.get("cookie_secure", True)),
-            dev_login_enabled=bool(raw.get("dev_login_enabled", False)),
+            cookie_secure=_flag(raw, "cookie_secure", True),
+            dev_login_enabled=_flag(raw, "dev_login_enabled", False),
         )
         if settings.telegram_redirect_uri and not settings.telegram_redirect_uri.startswith("https://"):
             raise RuntimeError('config.json: "auth.telegram_redirect_uri" must be https://')

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from api.auth.router import DEV_USERS, build_auth
 from api.auth.settings import AuthSettings
 from api.auth.telegram_oidc import TelegramOidcClient
@@ -33,8 +33,12 @@ from config import (
     STATS_BLOCKED_USER_IDS,
     TIMEZONE,
 )
+from db_init import init_db
 from domain.service.cash_game_service import Actor, CashGameService, GameRules
 from engine import Session
+
+# The API may start before the bot ever ran: create missing tables (existing ones are untouched).
+init_db()
 
 auth_settings = AuthSettings.from_config(AUTH_CONFIG)
 auth = build_auth(
@@ -141,5 +145,9 @@ else:
 
 
 @app.get("/", include_in_schema=False)
-def read_root() -> RedirectResponse:
+def read_root() -> Response:
+    if not FRONTEND_DIST.is_dir():
+        return PlainTextResponse(
+            "The web app is not built: run `make frontend`, then restart the API.", status_code=503
+        )
     return RedirectResponse("/app/")

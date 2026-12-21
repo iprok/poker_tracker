@@ -7,7 +7,7 @@ import {
   calculateTournamentStats,
   cashRecords,
   cashWinStreak,
-  inPeriod,
+  actionsInPeriod,
   tournamentInPeriod,
   tournamentWinStreak,
   type Period,
@@ -28,7 +28,7 @@ export const useMyStatsStore = defineStore('myStats', () => {
   const period = computed<Period>(() => stats.period)
 
   const cash = computed(() => calculateStats(actions.value, period.value))
-  const cashActions = computed(() => actions.value.filter((a) => inPeriod(a, period.value)))
+  const cashActions = computed(() => actionsInPeriod(actions.value, period.value))
   const tournament = computed(() => calculateTournamentStats(tournaments.value, period.value))
   const cashStreak = computed(() =>
     cashWinStreak(actions.value, period.value, gameStore.game?.id ?? null),

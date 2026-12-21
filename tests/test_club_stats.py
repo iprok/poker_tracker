@@ -87,6 +87,13 @@ class ClubStatsTests(unittest.TestCase):
         self.assertEqual([p["user_id"] for p in hidden["players"]], [1])
         self.assertEqual(hidden["overview"]["buyin_sum"], 6.0)
 
+    def test_period_keeps_games_past_midnight_whole(self):
+        tuesday = self.stats(date_from=date(2026, 11, 10), date_to=date(2026, 11, 10))["overview"]
+        self.assertEqual((tuesday["games"], tuesday["quit_count"]), (1, 2))
+        self.assertEqual((tuesday["buyin_sum"], tuesday["quit_sum"], tuesday["bank_left"]), (3.0, 3.0, 0.5))
+        wednesday = self.stats(date_from=date(2026, 11, 11), date_to=date(2026, 11, 11))["overview"]
+        self.assertEqual((wednesday["games"], wednesday["operations"], wednesday["bank_left"]), (0, 0, 0.0))
+
     def test_empty_history(self):
         empty = build_club_stats([], TZ, LUDOMAN)
         self.assertEqual(empty["overview"]["evenings"], 0)

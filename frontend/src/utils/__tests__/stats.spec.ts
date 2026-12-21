@@ -6,6 +6,7 @@ import {
   cashRecords,
   cashWinStreak,
   earliestDay,
+  gamesInPeriod,
   roiHistory,
   tournamentWinStreak,
 } from '../stats'
@@ -50,6 +51,33 @@ describe('calculateStats', () => {
       roi: 0,
       avgBuyinsPerGame: 0,
     })
+  })
+})
+
+describe('games past midnight', () => {
+  // Вечер 10 ноября: закуп в 20:00, выход в 01:30 уже 11-го
+  const night: PlayerAction[] = [
+    { game_id: 7, action: 1, amount: 10, timestamp: at('2026-11-10', 20) },
+    {
+      game_id: 7,
+      action: 2,
+      amount: 25,
+      timestamp: new Date('2026-11-11T01:30:00').getTime() / 1000,
+    },
+  ]
+
+  it('keeps the whole game in the period of its evening', () => {
+    const evening = { from: '2026-11-10', to: '2026-11-10' }
+    expect(gamesInPeriod(night, evening)).toEqual(new Set([7]))
+    expect(calculateStats(night, evening)).toMatchObject({ gamesPlayed: 1, profit: 15 })
+    expect(cashRecords(night, evening).biggestWin?.net).toBe(15)
+  })
+
+  it('does not turn the win into a loss at the day boundary', () => {
+    const before = { from: null, to: '2026-11-10' }
+    const after = { from: '2026-11-11', to: null }
+    expect(cashWinStreak(night, before)).toEqual({ current: 1, best: 1 })
+    expect(calculateStats(night, after)).toMatchObject({ gamesPlayed: 0, profit: 0 })
   })
 })
 

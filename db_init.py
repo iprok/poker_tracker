@@ -14,6 +14,7 @@ from domain.entity.game import Game
 from domain.entity.player_action import PlayerAction
 from domain.entity.tournament import Tournament
 from domain.entity.player_tournament_action import PlayerTournamentAction
+from domain.entity.web_operation import WebOperation
 
 
 def init_db():

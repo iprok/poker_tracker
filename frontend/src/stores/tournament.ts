@@ -1,6 +1,9 @@
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
-import { tournamentControlService } from '@/services/tournamentControlService'
+import {
+  tournamentControlService,
+  type TournamentTarget,
+} from '@/services/tournamentControlService'
 import type { TournamentEnvelope, TournamentParticipant } from '@/types/api'
 import { registerResettable } from './registry'
 
@@ -24,6 +27,15 @@ export const useTournamentStore = defineStore('tournament', () => {
   const inGame = computed(() => participants.value.filter((p) => p.status === 'Active'))
   const registrationOpen = computed(() => tournament.value?.status === 'Pending')
   const running = computed(() => tournament.value?.status === 'Active')
+  /** Что сейчас на экране: запоминается при открытии подтверждения. Без турнира — null. */
+  const target = computed<TournamentTarget | null>(() =>
+    tournament.value
+      ? {
+          tournament_id: tournament.value.id,
+          stage: tournament.value.status === 'Active' ? 'running' : 'registration',
+        }
+      : null,
+  )
 
   async function refresh(): Promise<void> {
     if (pending.value) return
@@ -42,16 +54,27 @@ export const useTournamentStore = defineStore('tournament', () => {
     }
   }
 
-  async function run(action: TournamentAction, telegramId?: number): Promise<void> {
+  /** `expected` — `target` на момент открытия подтверждения; не нужен только для старта. */
+  async function run(
+    action: TournamentAction,
+    expected: TournamentTarget | null,
+    telegramId?: number,
+  ): Promise<void> {
     if (pending.value) return
     pending.value = action
     version++
     try {
-      if (action === 'kick') {
-        if (telegramId === undefined) throw new Error('kick needs a telegramId')
-        state.value = await tournamentControlService.kick(telegramId)
+      if (action === 'start') {
+        state.value = await tournamentControlService.start()
       } else {
-        state.value = await tournamentControlService[action]()
+        // Турнира не было: сервер ответит tournament_changed
+        const body = expected ?? { tournament_id: 0, stage: 'registration' as const }
+        if (action === 'kick') {
+          if (telegramId === undefined) throw new Error('kick needs a telegramId')
+          state.value = await tournamentControlService.kick(telegramId, body)
+        } else {
+          state.value = await tournamentControlService[action](body)
+        }
       }
       error.value = null
     } finally {
@@ -77,6 +100,7 @@ export const useTournamentStore = defineStore('tournament', () => {
     inGame,
     registrationOpen,
     running,
+    target,
     isLoading,
     error,
     pending,

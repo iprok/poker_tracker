@@ -14,6 +14,8 @@ export default {
     end: 'Game ended',
   },
   view: {
+    noAnswer:
+      'No answer from the server — the action may have been recorded. Check your line after the refresh: confirming again will not record it twice.',
     notMember: 'You are not in the game group: you can watch but not record actions.',
     idleTitle: 'No game is running',
     idleText: 'Start a game — then everyone can buy in and cash out.',

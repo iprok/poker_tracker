@@ -11,14 +11,14 @@ import {
   formatSignedMoney,
   toneOf,
 } from '@/utils/format'
-import { inPeriod, roiHistory, type Period } from '@/utils/stats'
+import { actionsInPeriod, roiHistory, type Period } from '@/utils/stats'
 import RoiChart from './RoiChart.vue'
 
 const props = defineProps<{ player: PlayerRow | null; period: Period; currency: string }>()
 const emit = defineEmits<{ close: [] }>()
 
 const points = computed(() =>
-  props.player ? roiHistory(props.player.actions.filter((a) => inPeriod(a, props.period))) : [],
+  props.player ? roiHistory(actionsInPeriod(props.player.actions, props.period)) : [],
 )
 </script>
 

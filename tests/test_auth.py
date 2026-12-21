@@ -200,6 +200,17 @@ class RedirectAndSettingsTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             AuthSettings.from_config({"jwt_secret": "short"})
 
+    def test_quoted_flags_are_rejected(self):
+        for key in ("dev_login_enabled", "cookie_secure"):
+            for value in ("false", "true", 0, 1, None):
+                with self.assertRaises(RuntimeError, msg=f"{key}={value!r}"):
+                    AuthSettings.from_config({"jwt_secret": SECRET, key: value})
+
+    def test_flags_take_json_booleans(self):
+        settings = AuthSettings.from_config({"jwt_secret": SECRET, "dev_login_enabled": True, "cookie_secure": False})
+        self.assertEqual((settings.dev_login_enabled, settings.cookie_secure), (True, False))
+        self.assertFalse(AuthSettings.from_config({"jwt_secret": SECRET}).dev_login_enabled)
+
     def test_plain_http_redirect_uri_is_rejected(self):
         with self.assertRaises(RuntimeError):
             AuthSettings.from_config({"jwt_secret": SECRET, "telegram_redirect_uri": "http://x/cb"})

@@ -9,6 +9,8 @@ instead of a one-off chat export.
 - Only `buyin` and `quit` actions count. Dates and hours are in the club's `timezone` from `config.json`.
 - An **evening** groups every game started on the same local date, shifted by 6 hours, so play after midnight
   and games restarted the same night count as one evening (records, streaks, weekdays).
+- The period filter (`from` / `to`) keeps or drops whole games by their evening: a game that started on
+  10 November counts in full for that date, quits after midnight included.
 - **Ludoman** (`ludoman_user_id`) feeds the bank but never appears among players. So
   players' total P/L = Ludoman top-ups − what is left in the bank.
 - `stats_blocked_user_ids` are left out of every per-player list but still count in club totals.

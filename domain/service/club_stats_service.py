@@ -77,16 +77,29 @@ def build_club_stats(
     first: datetime | None = None
     last: datetime | None = None
 
-    for row in sorted(rows, key=lambda r: as_utc(r.timestamp)):
-        if row.action not in (BUYIN, QUIT):
+    money_rows = sorted(
+        (r for r in rows if r.action in (BUYIN, QUIT)), key=lambda r: as_utc(r.timestamp)
+    )
+    # A game belongs to the evening of its first operation, and the period keeps or drops whole
+    # games: cutting at midnight would leave buy-ins without their quits.
+    for row in money_rows:
+        if row.game_id not in game_evening:
+            local = as_utc(row.timestamp).astimezone(tz)
+            game_evening[row.game_id] = (local - EVENING_CUTOFF).date()
+    game_evening = {
+        game: evening
+        for game, evening in game_evening.items()
+        if not (date_from and evening < date_from) and not (date_to and evening > date_to)
+    }
+
+    for row in money_rows:
+        if row.game_id not in game_evening:
             continue
         local = as_utc(row.timestamp).astimezone(tz)
-        if (date_from and local.date() < date_from) or (date_to and local.date() > date_to):
-            continue
         amount = row.amount or 0.0
         first = first or local
         last = local
-        evening = game_evening.setdefault(row.game_id, (local - EVENING_CUTOFF).date())
+        evening = game_evening[row.game_id]
 
         if row.action == BUYIN:
             evening_bank[evening] += amount

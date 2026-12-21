@@ -10,6 +10,8 @@ import BaseCard from '@/components/ui/BaseCard.vue'
 import CardTitle from '@/components/ui/CardTitle.vue'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
+import { ApiError } from '@/services/http'
+import type { TournamentTarget } from '@/services/tournamentControlService'
 import { useToastStore } from '@/stores/toast'
 import { useTournamentStore, type TournamentAction } from '@/stores/tournament'
 import type { TournamentParticipant } from '@/types/api'
@@ -38,6 +40,8 @@ interface Confirm {
   telegramId?: number
 }
 const confirm = ref<Confirm | null>(null)
+/** Турнир и стадия на момент открытия подтверждения. */
+let expected: TournamentTarget | null = null
 const confirmError = ref<string | undefined>(undefined)
 
 const isAdmin = computed(() => store.me?.is_admin ?? false)
@@ -54,6 +58,7 @@ const amLast = computed(() => store.myEntry?.status === 'Active' && store.inGame
 
 function ask(next: Confirm): void {
   confirmError.value = undefined
+  expected = store.target
   confirm.value = next
 }
 
@@ -66,13 +71,19 @@ async function submit(): Promise<void> {
   if (!current) return
   confirmError.value = undefined
   try {
-    await store.run(current.action, current.telegramId)
+    await store.run(current.action, expected, current.telegramId)
     confirm.value = null
     toast.show(t(`tournament.done.${current.action}`))
     emit('changed')
   } catch (e) {
-    confirmError.value = errorText(e)
     void store.refresh()
+    if (e instanceof ApiError && e.code === 'tournament_changed') {
+      // Подтверждение было для другой стадии или турнира: игрок увидит новый экран и решит заново
+      confirm.value = null
+      toast.show(errorText(e))
+      return
+    }
+    confirmError.value = errorText(e)
   }
 }
 

@@ -104,15 +104,26 @@ class GameEnvelope(BaseModel):
     game: GameOut | None
 
 
-class BuyinIn(BaseModel):
+class GameActionIn(BaseModel):
+    """The game the confirmation was opened for: a stale one must not act on the next game."""
+
+    game_id: int
+
+
+class RetryableActionIn(GameActionIn):
+    # Generated when the confirmation opens; a retry after a lost response reuses it.
+    operation_id: str | None = Field(default=None, min_length=8, max_length=64)
+
+
+class BuyinIn(RetryableActionIn):
     count: int = Field(default=1, ge=1, le=1000)
 
 
-class QuitIn(BaseModel):
+class QuitIn(RetryableActionIn):
     chips: int = Field(ge=0, le=100_000_000)
 
 
-class LudomanIn(BaseModel):
+class LudomanIn(RetryableActionIn):
     chips: int = Field(gt=0, le=100_000_000)
 
 
@@ -167,7 +178,12 @@ def build_game_router(
             )
             raise HTTPException(code, {"code": exc.code, "message": exc.message}) from None
 
-    def announce(tasks: BackgroundTasks, user: SessionUser, text: str) -> None:
+    def announce(
+        tasks: BackgroundTasks, user: SessionUser, text: str, state: GameState | None = None
+    ) -> None:
+        # A replayed retry was announced the first time.
+        if state is not None and state.replayed:
+            return
         # Dev users are local test identities: keep them out of the real group chat.
         if notify and user.telegram_id not in silent_user_ids:
             tasks.add_task(notify, text)
@@ -189,11 +205,11 @@ def build_game_router(
         return envelope(user, state, True)
 
     @router.post("/buyin")
-    def buyin(
-        user: CurrentUser, tasks: BackgroundTasks, body: BuyinIn | None = None
-    ) -> GameEnvelope:
-        times = body.count if body else 1
-        state = act(user, lambda actor: service.buyin(actor, times))
+    def buyin(body: BuyinIn, user: CurrentUser, tasks: BackgroundTasks) -> GameEnvelope:
+        times = body.count
+        state = act(
+            user, lambda actor: service.buyin(actor, times, body.game_id, body.operation_id)
+        )
         line = mine(state, user)
         count = line.buyin_count if line else times
         total = line.buyin_amount if line else rules.chip_value * times
@@ -203,12 +219,15 @@ def build_game_router(
             f"<b>{escape(display_name(user))}</b> (веб): Закуп на {rules.chip_count * times} фишек "
             f"({money(rules.chip_value * times)}) записан. "
             f"Всего закупов в игре: {count} на {money(total)}.",
+            state,
         )
         return envelope(user, state, True)
 
     @router.post("/quit")
     def quit_game(body: QuitIn, user: CurrentUser, tasks: BackgroundTasks) -> GameEnvelope:
-        state = act(user, lambda actor: service.quit(actor, body.chips))
+        state = act(
+            user, lambda actor: service.quit(actor, body.chips, body.game_id, body.operation_id)
+        )
         line = mine(state, user)
         balance = line.balance if line else 0.0
         if balance < 0:
@@ -222,6 +241,7 @@ def build_game_router(
             user,
             f"<b>{escape(display_name(user))}</b> (веб): Выход записан, {body.chips} фишек "
             f"({money(rules.chips_to_money(body.chips))}). {outcome}",
+            state,
         )
         return envelope(user, state, True)
 
@@ -232,7 +252,10 @@ def build_game_router(
                 status.HTTP_403_FORBIDDEN,
                 {"code": "not_admin", "message": "Добор от Ludoman доступен только администраторам."},
             )
-        state = act(user, lambda _actor: service.ludoman_buyin(body.chips))
+        state = act(
+            user,
+            lambda _actor: service.ludoman_buyin(body.chips, body.game_id, body.operation_id),
+        )
         name = escape(service.ludoman.name)
         announce(
             tasks,
@@ -241,12 +264,13 @@ def build_game_router(
             f"({money(rules.chips_to_money(body.chips))}) в банк "
             f"(веб, {escape(display_name(user))}).\n"
             f"Всего от {name} в этой игре: {state.ludoman_chips} фишек ({money(state.ludoman_amount)}).",
+            state,
         )
         return envelope(user, state, True)
 
     @router.post("/end")
-    def end(user: CurrentUser, tasks: BackgroundTasks) -> GameEnvelope:
-        state = act(user, service.end)
+    def end(body: GameActionIn, user: CurrentUser, tasks: BackgroundTasks) -> GameEnvelope:
+        state = act(user, lambda actor: service.end(actor, body.game_id))
         announce(
             tasks,
             user,

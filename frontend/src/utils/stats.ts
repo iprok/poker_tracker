@@ -35,18 +35,46 @@ export function inPeriod(action: PlayerAction, period: Period): boolean {
   return inPeriodAt(action.timestamp * 1000, period)
 }
 
+/** Ночная запись (до 06:00) относится к вечеру накануне — как в статистике клуба. */
+const EVENING_CUTOFF_MS = 6 * 60 * 60 * 1000
+
+/**
+ * Игры, чей вечер (по первой записи игры) попадает в период. Период берёт или отбрасывает
+ * игру целиком: граница суток не должна отрезать выходы от закупов той же игры.
+ */
+export function gamesInPeriod(actions: PlayerAction[], period: Period): Set<number> {
+  const first = new Map<number, number>()
+  for (const a of actions) {
+    const seen = first.get(a.game_id)
+    if (seen === undefined || a.timestamp < seen) first.set(a.game_id, a.timestamp)
+  }
+  const games = new Set<number>()
+  for (const [gameId, timestamp] of first) {
+    const evening = isoDay(new Date(timestamp * 1000 - EVENING_CUTOFF_MS))
+    if ((!period.from || evening >= period.from) && (!period.to || evening <= period.to)) {
+      games.add(gameId)
+    }
+  }
+  return games
+}
+
+/** Записи игр периода, см. `gamesInPeriod`. */
+export function actionsInPeriod(actions: PlayerAction[], period: Period): PlayerAction[] {
+  const games = gamesInPeriod(actions, period)
+  return actions.filter((a) => games.has(a.game_id))
+}
+
 export function tournamentInPeriod(result: MyTournamentResult, period: Period): boolean {
   return inPeriodAt(parseServerDate(result.end_time).getTime(), period)
 }
 
-/** Игры считаются по любым действиям игрока в периоде, деньги — только по закупам и выходам. */
+/** Игры считаются по любым действиям игрока в играх периода, деньги — только по закупам и выходам. */
 export function calculateStats(actions: PlayerAction[], period: Period): PlayerStats {
   const games = new Set<number>()
   let totalBuyin = 0
   let totalQuit = 0
   let buyinCount = 0
-  for (const action of actions) {
-    if (!inPeriod(action, period)) continue
+  for (const action of actionsInPeriod(actions, period)) {
     games.add(action.game_id)
     if (action.action === ACTION_BUYIN) {
       totalBuyin += action.amount ?? 0
@@ -182,8 +210,8 @@ export function cashGameResults(
   activeGameId: number | null = null,
 ): CashGameResult[] {
   const games = new Map<number, { start: number; buyin: number; quit: number; buyins: number }>()
-  for (const a of actions) {
-    if (a.game_id === activeGameId || !inPeriod(a, period)) continue
+  for (const a of actionsInPeriod(actions, period)) {
+    if (a.game_id === activeGameId) continue
     const g = games.get(a.game_id) ?? { start: a.timestamp, buyin: 0, quit: 0, buyins: 0 }
     g.start = Math.min(g.start, a.timestamp)
     if (a.action === ACTION_BUYIN) {

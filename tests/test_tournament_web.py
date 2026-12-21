@@ -87,6 +87,16 @@ class TournamentApiTests(unittest.TestCase):
         self.assertEqual(client.post("/api/auth/dev-login", json={"user": user}).status_code, 200)
         return client
 
+    def act(self, client, path):
+        """Posts an action for the tournament and stage the client sees, as the app's confirmation does."""
+        if path == "start":
+            return client.post("/api/tournament/start")
+        current = client.get("/api/tournament").json()["tournament"]
+        return client.post(f"/api/tournament/{path}", json={
+            "tournament_id": current["id"] if current else 0,
+            "stage": "running" if current and current["status"] == "Active" else "registration",
+        })
+
     def error(self, res):
         return res.status_code, res.json()["error"]["code"]
 
@@ -100,12 +110,12 @@ class TournamentApiTests(unittest.TestCase):
         body = self.player.get("/api/tournament").json()
         self.assertIsNone(body["tournament"])
         self.assertEqual(body["me"], {"user_id": self.dev2_id, "can_act": True, "is_admin": False})
-        self.assertEqual(self.error(self.player.post("/api/tournament/join")), (409, "tournament_rule"))
+        self.assertEqual(self.error(self.act(self.player, "join")), (409, "tournament_changed"))
 
     def test_only_admins_manage(self):
         for path in ("start", "shuffle", "end", f"kick/{self.dev1_id}"):
             self.assertEqual(
-                self.error(self.player.post(f"/api/tournament/{path}")), (403, "not_admin"), path
+                self.error(self.act(self.player, path)), (403, "not_admin"), path
             )
         with self.Session() as session:
             self.assertEqual(session.query(Tournament).count(), 0)
@@ -114,59 +124,84 @@ class TournamentApiTests(unittest.TestCase):
         self.admin.post("/api/tournament/start")
         self.members.discard(self.dev2_id)
         self.assertFalse(self.player.get("/api/tournament").json()["me"]["can_act"])
-        self.assertEqual(self.error(self.player.post("/api/tournament/join")), (403, "not_member"))
+        self.assertEqual(self.error(self.act(self.player, "join")), (403, "not_member"))
 
     def test_registration_and_cancel_before_start(self):
         self.admin.post("/api/tournament/start")
-        self.assertEqual(self.player.post("/api/tournament/join").status_code, 200)
-        self.assertEqual(self.error(self.player.post("/api/tournament/join")), (409, "tournament_rule"))
+        self.assertEqual(self.act(self.player, "join").status_code, 200)
+        self.assertEqual(self.error(self.act(self.player, "join")), (409, "tournament_rule"))
 
-        body = self.player.post("/api/tournament/leave").json()
+        body = self.act(self.player, "leave").json()
         self.assertEqual(body["tournament"]["participants"], [])
         self.assertEqual(body["tournament"]["status"], "Pending")
 
     def test_full_tournament(self):
         self.assertEqual(self.admin.post("/api/tournament/start").status_code, 200)
-        self.admin.post("/api/tournament/join")
-        self.player.post("/api/tournament/join")
+        self.act(self.admin, "join")
+        self.act(self.player, "join")
 
-        body = self.admin.post("/api/tournament/shuffle").json()
+        body = self.act(self.admin, "shuffle").json()
         self.assertEqual(body["tournament"]["status"], "Active")
         seats = {(p["table_number"], p["position_number"]) for p in self.participants(body).values()}
         self.assertEqual(seats, {(1, 1), (1, 2)})
-        self.assertEqual(self.error(self.player.post("/api/tournament/join")), (409, "tournament_rule"))
+        self.assertEqual(self.error(self.act(self.player, "join")), (409, "tournament_rule"))
 
-        res = self.admin.post("/api/tournament/end")
+        res = self.act(self.admin, "end")
         self.assertEqual(self.error(res), (409, "tournament_rule"))
         self.assertIn("в игре ещё 2", res.json()["error"]["message"])
 
-        self.player.post("/api/tournament/leave")
-        body = self.admin.post(f"/api/tournament/kick/{self.dev1_id}").json()
+        self.act(self.player, "leave")
+        body = self.act(self.admin, f"kick/{self.dev1_id}").json()
         ranks = {tid: p["rank"] for tid, p in self.participants(body).items()}
         self.assertEqual(ranks, {self.dev2_id: 2, self.dev1_id: 1})
 
-        body = self.admin.post("/api/tournament/end").json()
+        body = self.act(self.admin, "end").json()
         self.assertIsNone(body["tournament"])
         with self.Session() as session:
             self.assertIsNotNone(session.query(Tournament).one().end_time)
 
     def test_end_refuses_with_registered_players(self):
         self.admin.post("/api/tournament/start")
-        self.player.post("/api/tournament/join")
-        res = self.admin.post("/api/tournament/end")
+        self.act(self.player, "join")
+        res = self.act(self.admin, "end")
         self.assertIn("зарегистрировано 1", res.json()["error"]["message"])
-        self.admin.post(f"/api/tournament/kick/{self.dev2_id}")
-        self.assertIsNone(self.admin.post("/api/tournament/end").json()["tournament"])
+        self.act(self.admin, f"kick/{self.dev2_id}")
+        self.assertIsNone(self.act(self.admin, "end").json()["tournament"])
 
     def test_only_one_open_tournament(self):
         self.admin.post("/api/tournament/start")
         self.assertEqual(self.error(self.admin.post("/api/tournament/start")), (409, "tournament_rule"))
 
+    def test_stale_confirmation_does_not_act_at_another_stage(self):
+        self.admin.post("/api/tournament/start")
+        self.act(self.admin, "join")
+        self.act(self.player, "join")
+        seen = self.player.get("/api/tournament").json()["tournament"]
+        # The player opens "cancel registration", the admin seats everyone meanwhile.
+        self.act(self.admin, "shuffle")
+
+        res = self.player.post(
+            "/api/tournament/leave", json={"tournament_id": seen["id"], "stage": "registration"}
+        )
+        self.assertEqual(self.error(res), (409, "tournament_changed"))
+        ranks = {p["rank"] for p in self.participants(self.player.get("/api/tournament").json()).values()}
+        self.assertEqual(ranks, {None})
+
+    def test_stale_confirmation_does_not_act_on_the_next_tournament(self):
+        self.admin.post("/api/tournament/start")
+        first = self.admin.get("/api/tournament").json()["tournament"]["id"]
+        self.act(self.admin, "end")
+        self.admin.post("/api/tournament/start")
+        res = self.admin.post("/api/tournament/end", json={"tournament_id": first, "stage": "registration"})
+        self.assertEqual(self.error(res), (409, "tournament_changed"))
+        self.assertIsNotNone(self.admin.get("/api/tournament").json()["tournament"])
+        self.assertEqual(self.admin.post("/api/tournament/end").status_code, 422)
+
     def test_channel_is_notified_except_for_silent_users(self):
         self.admin.post("/api/tournament/start")
-        self.admin.post("/api/tournament/join")
-        self.player.post("/api/tournament/join")
-        self.admin.post("/api/tournament/shuffle")
+        self.act(self.admin, "join")
+        self.act(self.player, "join")
+        self.act(self.admin, "shuffle")
         self.assertEqual(len(self.messages), 3)
         self.assertIn("Регистрация на 🏆 <b>Турнир #1</b> открыта", self.messages[0])
         self.assertIn("Стол №1", self.messages[2])

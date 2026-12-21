@@ -35,6 +35,10 @@ export default {
     chips_not_multiple: 'The number of chips must be a multiple of the cash-out step',
     chips_exceed_max: 'You cannot cash out that many chips at once',
     chips_exceed_bank: 'The bank holds fewer chips than you entered',
+    game_changed:
+      'The game changed while the confirmation was open. Check the screen and try again',
+    tournament_changed:
+      'The tournament changed while the confirmation was open. Check the screen and try again',
     denied: 'Sign-in was cancelled in Telegram',
     state_mismatch: 'The sign-in session has expired. Please try again',
     invalid_token: 'Telegram did not confirm the sign-in. Please try again',

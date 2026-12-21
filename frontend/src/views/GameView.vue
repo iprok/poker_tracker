@@ -11,9 +11,11 @@ import MyPosition from '@/components/game/MyPosition.vue'
 import PlayerList from '@/components/game/PlayerList.vue'
 import QuitSheet from '@/components/game/QuitSheet.vue'
 import { usePolling } from '@/composables/usePolling'
-import { useGameStore, type GameAction } from '@/stores/game'
+import { ApiError } from '@/services/http'
+import { STALE_GAME_CODES, useGameStore, type ActionTarget, type GameAction } from '@/stores/game'
 import { useToastStore } from '@/stores/toast'
 import { errorText } from '@/utils/errorMessages'
+import { newOperationId } from '@/utils/operationId'
 import { useI18n } from 'vue-i18n'
 
 // Другие игроки действуют со своих телефонов и через бота
@@ -23,6 +25,9 @@ const store = useGameStore()
 const toast = useToastStore()
 const sheet = ref<GameAction | null>(null)
 const sheetError = ref<string | undefined>(undefined)
+/** Игра и операция, для которых открыто окно; добор из окна выхода — своя операция. */
+const target = ref<ActionTarget>({ gameId: null, operationId: newOperationId() })
+let topUpOperationId = newOperationId()
 
 onMounted(() => void store.refresh())
 usePolling(() => store.refresh(), POLL_MS)
@@ -42,7 +47,30 @@ const DONE: Record<GameAction, string> = {
 
 function open(action: GameAction): void {
   sheetError.value = undefined
+  target.value = { gameId: store.game?.id ?? null, operationId: newOperationId() }
+  topUpOperationId = newOperationId()
   sheet.value = action
+}
+
+/**
+ * `renew` — сервер ответил и ничего не записал: следующий тап — уже новая операция.
+ * null — у действия нет ID операции (старт, завершение): их повтор сервер и так отклонит.
+ */
+function failed(e: unknown, renew: (() => void) | null): void {
+  void store.refresh()
+  if (e instanceof ApiError && STALE_GAME_CODES.has(e.code)) {
+    // Подтверждение было для другой игры: закрываем, игрок увидит новый экран и решит заново
+    sheet.value = null
+    toast.show(errorText(e))
+    return
+  }
+  if (renew && e instanceof ApiError && e.status === 0) {
+    // Ответа нет, но запрос мог дойти: ID операции оставляем, повтор не запишет его дважды
+    sheetError.value = t('game.view.noAnswer')
+    return
+  }
+  renew?.()
+  sheetError.value = errorText(e)
 }
 
 function close(): void {
@@ -53,23 +81,26 @@ function close(): void {
 async function topUpFromQuit(chips: number): Promise<void> {
   sheetError.value = undefined
   try {
-    await store.run('ludoman', chips)
+    await store.run('ludoman', chips, { ...target.value, operationId: topUpOperationId })
+    topUpOperationId = newOperationId()
     toast.show(t(DONE.ludoman))
   } catch (e) {
-    sheetError.value = errorText(e)
-    void store.refresh()
+    failed(e, () => (topUpOperationId = newOperationId()))
   }
 }
 
 async function confirm(action: GameAction, value = 0): Promise<void> {
   sheetError.value = undefined
   try {
-    await store.run(action, value)
+    await store.run(action, value, target.value)
     sheet.value = null
     toast.show(t(DONE[action]))
   } catch (e) {
-    sheetError.value = errorText(e)
-    void store.refresh()
+    const retriable = action === 'buyin' || action === 'quit' || action === 'ludoman'
+    failed(
+      e,
+      retriable ? () => (target.value = { ...target.value, operationId: newOperationId() }) : null,
+    )
   }
 }
 

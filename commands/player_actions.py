@@ -11,7 +11,7 @@ from telegram import (
 )
 from telegram.ext import ContextTypes
 from sqlalchemy.sql import func
-from engine import Session
+from engine import Session, begin_immediate
 from domain.repository.game_repository import GameRepository
 from domain.repository.player_action_repository import PlayerActionRepository
 from domain.repository.tournament_repository import TournamentRepository
@@ -51,54 +51,72 @@ def get_current_game_id(session, context):
     return game.id
 
 
+def _game_sum(session, game_id, action, column):
+    return (
+        session.query(PlayerAction)
+        .filter_by(game_id=game_id, action=action)
+        .with_entities(func.sum(column))
+        .scalar()
+        or 0
+    )
+
+
+def _user_sum(session, game_id, user_id, action):
+    return (
+        session.query(PlayerAction)
+        .filter_by(game_id=game_id, user_id=user_id, action=action)
+        .with_entities(func.sum(PlayerAction.amount))
+        .scalar()
+        or 0
+    )
+
+
 class PlayerActions:
 
     @staticmethod
     @restrict_to_members_and_private
     async def buyin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        session = Session()
-        current_game_id = get_current_game_id(session, context)
-
-        if current_game_id is None:
-            await MessageSender.send_to_current_channel(
-                update, context, "Сначала начните игру командой /startgame."
-            )
-
-            session.close()
-            return
-
         if not update.effective_user:
             print("ERROR: buyin: no user information")
             return
 
         user = update.effective_user
-
+        # Telegram is called before the write transaction: it holds SQLite's write lock.
         user_info = await get_user_info(user.id, context)
 
-        # Добавляем закуп
-        action = PlayerAction(
-            game_id=current_game_id,
-            user_id=user.id,
-            username=user_info,
-            action="buyin",
-            chips=CHIP_COUNT,
-            amount=CHIP_VALUE,
-            timestamp=datetime.now(timezone.utc),
-        )
-        PlayerActionRepository(session).save(action)
+        with Session() as session:
+            # The game check and the write must not interleave with the web ending the game.
+            begin_immediate(session)
+            current_game_id = get_current_game_id(session, context)
+            if current_game_id is not None:
+                session.add(
+                    PlayerAction(
+                        game_id=current_game_id,
+                        user_id=user.id,
+                        username=user_info,
+                        action="buyin",
+                        chips=CHIP_COUNT,
+                        amount=CHIP_VALUE,
+                        timestamp=datetime.now(timezone.utc),
+                    )
+                )
+                session.commit()
 
-        # Подсчитываем общее количество закупов и сумму
-        total_buyins = (
-            session.query(PlayerAction)
-            .filter_by(game_id=current_game_id, user_id=user.id, action="buyin")
-            .with_entities(func.count(PlayerAction.id), func.sum(PlayerAction.amount))
-            .first()
-        )
+                total_buyins = (
+                    session.query(PlayerAction)
+                    .filter_by(game_id=current_game_id, user_id=user.id, action="buyin")
+                    .with_entities(func.count(PlayerAction.id), func.sum(PlayerAction.amount))
+                    .first()
+                )
+
+        if current_game_id is None:
+            await MessageSender.send_to_current_channel(
+                update, context, "Сначала начните игру командой /startgame."
+            )
+            return
 
         buyin_count = total_buyins[0] if total_buyins else 0
         buyin_total = total_buyins[1] if total_buyins else 0.0
-
-        session.close()
 
         buyin_text = (
             f"Закуп на {CHIP_COUNT} фишек ({CHIP_VALUE} {CURRENCY}) записан.\n"
@@ -127,19 +145,8 @@ class PlayerActions:
         Нужен, когда закупов записано меньше, чем фишек реально на столе,
         из-за чего последнему игроку не хватает вывода. Пример: /ludoman 1500
         """
-        session = Session()
-        current_game_id = get_current_game_id(session, context)
-
-        if current_game_id is None:
-            await MessageSender.send_to_current_channel(
-                update, context, "Сначала начните игру командой /startgame."
-            )
-            session.close()
-            return
-
         if not update.effective_user:
             print("ERROR: ludoman: no user information")
-            session.close()
             return
 
         # Извлекаем количество фишек из аргумента команды
@@ -149,51 +156,48 @@ class PlayerActions:
             if match:
                 chips = int(match.group(1))
 
-        if chips is None or chips <= 0:
-            await MessageSender.send_to_current_channel(
-                update,
-                context,
-                "Ошибка: Укажите положительное количество фишек. Пример: /ludoman 1500",
-            )
-            session.close()
-            return
-
-        # Проверяем кратность (как в /quit)
         step = int(CHIP_COUNT / CHIP_VALUE / 2)
-        if chips % step != 0:
-            await MessageSender.send_to_current_channel(
-                update,
-                context,
-                f"Ошибка: Количество фишек должно быть кратно {int(step)}.",
-            )
-            session.close()
+        error = None
+        with Session() as session:
+            begin_immediate(session)
+            current_game_id = get_current_game_id(session, context)
+            if current_game_id is None:
+                error = "Сначала начните игру командой /startgame."
+            elif chips is None or chips <= 0:
+                error = "Ошибка: Укажите положительное количество фишек. Пример: /ludoman 1500"
+            # Проверяем кратность (как в /quit)
+            elif chips % step != 0:
+                error = f"Ошибка: Количество фишек должно быть кратно {int(step)}."
+            else:
+                amount = (chips / CHIP_COUNT) * CHIP_VALUE
+                # Закуп от имени фейкового игрока «Лудоман»
+                session.add(
+                    PlayerAction(
+                        game_id=current_game_id,
+                        user_id=LUDOMAN_USER_ID,
+                        username=LUDOMAN_NAME,
+                        action="buyin",
+                        chips=chips,
+                        amount=amount,
+                        timestamp=datetime.now(timezone.utc),
+                    )
+                )
+                session.commit()
+
+                # Суммарный закуп Лудомана в этой игре
+                ludoman_total = (
+                    session.query(PlayerAction)
+                    .filter_by(game_id=current_game_id, user_id=LUDOMAN_USER_ID, action="buyin")
+                    .with_entities(func.sum(PlayerAction.chips), func.sum(PlayerAction.amount))
+                    .first()
+                )
+
+        if error:
+            await MessageSender.send_to_current_channel(update, context, error)
             return
 
-        amount = (chips / CHIP_COUNT) * CHIP_VALUE
-
-        # Закуп от имени фейкового игрока «Лудоман»
-        action = PlayerAction(
-            game_id=current_game_id,
-            user_id=LUDOMAN_USER_ID,
-            username=LUDOMAN_NAME,
-            action="buyin",
-            chips=chips,
-            amount=amount,
-            timestamp=datetime.now(timezone.utc),
-        )
-        PlayerActionRepository(session).save(action)
-
-        # Суммарный закуп Лудомана в этой игре
-        ludoman_total = (
-            session.query(PlayerAction)
-            .filter_by(game_id=current_game_id, user_id=LUDOMAN_USER_ID, action="buyin")
-            .with_entities(func.sum(PlayerAction.chips), func.sum(PlayerAction.amount))
-            .first()
-        )
         ludoman_chips = ludoman_total[0] if ludoman_total and ludoman_total[0] else 0
         ludoman_amount = ludoman_total[1] if ludoman_total and ludoman_total[1] else 0.0
-
-        session.close()
 
         ludoman_text = (
             f"🎰 {LUDOMAN_NAME} докупил {chips} фишек ({amount:.2f} {CURRENCY}) в банк.\n"
@@ -215,114 +219,42 @@ class PlayerActions:
     @staticmethod
     @restrict_to_members_and_private
     async def quit(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        session = Session()
-        current_game_id = get_current_game_id(session, context)
-
-        if current_game_id is None:
-            await MessageSender.send_to_current_channel(
-                update, context, "Сначала начните игру командой /startgame."
-            )
-            session.close()
-            return
-
-        if not context.args:
-            await MessageSender.send_to_current_channel(
-                update,
-                context,
-                "Ошибка: Вы не указали количество фишек. Пример: /quit 1500",
-            )
-            session.close()
-            return
-
-        chips_left = int(context.args[0])
-
         if not update.effective_user:
             print("ERROR: quit: no user information")
-            session.close()
             return
 
-        has_buyin = (
-            session.query(PlayerAction.id)
-            .filter_by(
-                game_id=current_game_id,
-                user_id=update.effective_user.id,
-                action="buyin",
-            )
-            .first()
-            is not None
-        )
-        if not has_buyin:
-            session.close()
-            await MessageSender.send_to_current_channel(
-                update, context, "Нельзя выйти: у вас нет закупов в текущей игре."
-            )
-            return
-
-        # Проверяем кратность
-        step = int(CHIP_COUNT / CHIP_VALUE / 2)
-        if chips_left % step != 0:
-            await MessageSender.send_to_current_channel(
-                update,
-                context,
-                f"Ошибка: Количество фишек должно быть кратно {int(step)}.",
-            )
-            session.close()
-            return
-
-        total_buyins = (
-            session.query(PlayerAction)
-            .filter_by(game_id=current_game_id, action="buyin")
-            .with_entities(func.sum(PlayerAction.chips))
-            .scalar()
-            or 0
-        )
-
-        total_quits = (
-            session.query(PlayerAction)
-            .filter_by(game_id=current_game_id, action="quit")
-            .with_entities(func.sum(PlayerAction.chips))
-            .scalar()
-            or 0
-        )
-
-        max_chips = total_buyins - total_quits
-
-        if chips_left < 0:
-            await MessageSender.send_to_current_channel(
-                update, context, "Ошибка: Количество фишек не может быть меньше 0."
-            )
-
-            session.close()
-            return
-
-        if chips_left > max_chips:
-            await MessageSender.send_to_current_channel(
-                update,
-                context,
-                f"Ошибка: Количество фишек не может быть больше доступных в банке: {max_chips}.",
-            )
-            session.close()
-            return
-
-        amount = (chips_left / CHIP_COUNT) * CHIP_VALUE
-
-        # Подсчитываем баланс пользователя
         user = update.effective_user
-        user_buyins = (
-            session.query(PlayerAction)
-            .filter_by(game_id=current_game_id, user_id=user.id, action="buyin")
-            .with_entities(func.sum(PlayerAction.amount))
-            .scalar()
-            or 0
-        )
+        # Telegram is called before the write transaction: it holds SQLite's write lock.
+        user_info = await get_user_info(user.id, context)
 
-        user_quits = (
-            session.query(PlayerAction)
-            .filter_by(game_id=current_game_id, user_id=user.id, action="quit")
-            .with_entities(func.sum(PlayerAction.amount))
-            .scalar()
-            or 0
-        )
+        error = None
+        with Session() as session:
+            # The bank check and the write are one transaction: a quit recorded meanwhile
+            # through the web would otherwise let both pass the same bank check.
+            begin_immediate(session)
+            current_game_id = get_current_game_id(session, context)
+            error = PlayerActions._quit_error(session, current_game_id, user.id, context.args)
+            if error is None:
+                chips_left = int(context.args[0])
+                amount = (chips_left / CHIP_COUNT) * CHIP_VALUE
+                user_buyins = _user_sum(session, current_game_id, user.id, "buyin")
+                user_quits = _user_sum(session, current_game_id, user.id, "quit")
+                session.add(
+                    PlayerAction(
+                        game_id=current_game_id,
+                        user_id=user.id,
+                        username=user_info,
+                        action="quit",
+                        chips=chips_left,
+                        amount=amount,
+                        timestamp=datetime.now(timezone.utc),
+                    )
+                )
+                session.commit()
+
+        if error:
+            await MessageSender.send_to_current_channel(update, context, error)
+            return
 
         user_balance = user_buyins - (user_quits + amount)
         if user_balance > 0:
@@ -331,21 +263,6 @@ class PlayerActions:
             balance_message = f"Банк должен вам {abs(user_balance)} {CURRENCY}."
         else:
             balance_message = "Никто никому ничего не должен."
-
-        user_info = await get_user_info(user.id, context)
-
-        action = PlayerAction(
-            game_id=current_game_id,
-            user_id=user.id,
-            username=user_info,
-            action="quit",
-            chips=chips_left,
-            amount=amount,
-            timestamp=datetime.now(timezone.utc),
-        )
-        session.add(action)
-        session.commit()
-        session.close()
 
         quit_text = (
             f"@{update.effective_user.username} - Выход записан. У вас осталось {chips_left} фишек, что эквивалентно {amount} {CURRENCY}.\n"
@@ -370,6 +287,34 @@ class PlayerActions:
 
         if SHOW_SUMMARY_ON_QUIT:
             await PlayerActions.summary(update, context)
+
+    @staticmethod
+    def _quit_error(session, current_game_id, user_id, args):
+        """The reason a quit is refused, read inside the write transaction; None if allowed."""
+        if current_game_id is None:
+            return "Сначала начните игру командой /startgame."
+        if not args:
+            return "Ошибка: Вы не указали количество фишек. Пример: /quit 1500"
+        chips_left = int(args[0])
+        has_buyin = (
+            session.query(PlayerAction.id)
+            .filter_by(game_id=current_game_id, user_id=user_id, action="buyin")
+            .first()
+            is not None
+        )
+        if not has_buyin:
+            return "Нельзя выйти: у вас нет закупов в текущей игре."
+        step = int(CHIP_COUNT / CHIP_VALUE / 2)
+        if chips_left % step != 0:
+            return f"Ошибка: Количество фишек должно быть кратно {int(step)}."
+        if chips_left < 0:
+            return "Ошибка: Количество фишек не может быть меньше 0."
+        max_chips = _game_sum(session, current_game_id, "buyin", PlayerAction.chips) - _game_sum(
+            session, current_game_id, "quit", PlayerAction.chips
+        )
+        if chips_left > max_chips:
+            return f"Ошибка: Количество фишек не может быть больше доступных в банке: {max_chips}."
+        return None
 
     @staticmethod
     @restrict_to_members

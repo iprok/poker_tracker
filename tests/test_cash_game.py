@@ -187,6 +187,27 @@ class CashGameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.actions("quit")), 1)
         self.assertIn("доступных в банке: 1500", self.replies())
 
+    async def test_bot_quit_sees_a_web_quit_recorded_while_telegram_answers(self):
+        """Bank 6000: a web quit of 4500 lands while the bot waits for Telegram."""
+        from domain.service.cash_game_service import Actor, CashGameService, GameRules
+
+        await self.start_and_buy()
+        self.update.effective_user = SimpleNamespace(id=102, username="bob")
+        await PlayerActions.buyin(self.update, self.context)
+        self.update.effective_user = SimpleNamespace(id=101, username="alice")
+        web = CashGameService(engine.Session, GameRules(3000, 1, "EUR"))
+        answer = self.context.bot.get_chat.side_effect
+
+        async def slow_get_chat(user_id):
+            web.quit(Actor(102, "Bob"), 4500)
+            return await answer(user_id)
+
+        self.context.bot.get_chat.side_effect = slow_get_chat
+        await self.withdraw(4500)
+
+        self.assertEqual([(q.user_id, q.chips) for q in self.actions("quit")], [(102, 4500)])
+        self.assertIn("больше доступных в банке: 1500", self.replies())
+
     async def test_quit_confirmation_records_only_once(self):
         await self.start_and_buy()
         self.update.message.text = "/quit 1500"
