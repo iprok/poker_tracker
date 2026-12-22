@@ -134,7 +134,7 @@ class CashGameService:
         with self._session_factory() as session:
             begin_immediate(session)
             game = _require_game(session, game_id)
-            if _already_done(session, game, "buyin", operation_id):
+            if _already_done(session, game, f"buyin:{actor.user_id}:{count}", operation_id):
                 return replace(_state(session, game, self.ludoman.user_id), replayed=True)
             now = datetime.now(timezone.utc)
             session.add_all(
@@ -145,13 +145,17 @@ class CashGameService:
             return _state(session, game, self.ludoman.user_id)
 
     def ludoman_buyin(
-        self, chips: int, game_id: int | None = None, operation_id: str | None = None
+        self,
+        actor: Actor,
+        chips: int,
+        game_id: int | None = None,
+        operation_id: str | None = None,
     ) -> GameState:
         """Tops up the bank from the fake player when fewer buy-ins were recorded than chips on the table."""
         with self._session_factory() as session:
             begin_immediate(session)
             game = _require_game(session, game_id)
-            if _already_done(session, game, "ludoman", operation_id):
+            if _already_done(session, game, f"ludoman:{actor.user_id}:{chips}", operation_id):
                 return replace(_state(session, game, self.ludoman.user_id), replayed=True)
             if chips <= 0:
                 raise CashGameError("chips_not_positive", "Укажите положительное количество фишек.")
@@ -181,7 +185,7 @@ class CashGameService:
         with self._session_factory() as session:
             begin_immediate(session)
             game = _require_game(session, game_id)
-            if _already_done(session, game, "quit", operation_id):
+            if _already_done(session, game, f"quit:{actor.user_id}:{chips}", operation_id):
                 return replace(_state(session, game, self.ludoman.user_id), replayed=True)
             if not _has_buyin(session, game.id, actor.user_id):
                 raise CashGameError("no_buyin", "Нельзя выйти: у вас нет закупов в текущей игре.")
@@ -241,13 +245,23 @@ def _require_game(session: Session, expected_id: int | None = None) -> Game:
     return game
 
 
-def _already_done(session: Session, game: Game, action: str, operation_id: str | None) -> bool:
-    """Registers the operation id in the action's transaction; True if it was recorded before."""
+def _already_done(session: Session, game: Game, request: str, operation_id: str | None) -> bool:
+    """Registers the operation id in the action's transaction; True if it was recorded before.
+
+    `request` is `action:user_id:amount`: an id reused for a different request is refused,
+    otherwise the client would take the old result for the new amount.
+    """
     if not operation_id:
         return False
-    if session.get(WebOperation, operation_id) is not None:
+    done = session.get(WebOperation, operation_id)
+    if done is not None:
+        if (done.game_id, done.action) != (game.id, request):
+            raise CashGameError(
+                "operation_mismatch",
+                "Эта операция уже записана с другими данными. Проверьте свою строку и повторите.",
+            )
         return True
-    session.add(WebOperation(id=operation_id, game_id=game.id, action=action))
+    session.add(WebOperation(id=operation_id, game_id=game.id, action=request))
     return False
 
 

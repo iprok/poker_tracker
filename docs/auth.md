@@ -57,7 +57,9 @@ The **Игра** tab (`/app/`) uses `/api/game` (`GET` state, `POST /start`, `/b
 
 Every action but `/start` names the game its confirmation was opened for: `{"game_id": N, ...}`. If another game is active by then (the game was ended and a new one started from another phone or the bot), the server writes nothing and returns `409 game_changed`; without an active game it is `409 no_active_game`. The app then closes the confirmation, refreshes the screen and lets the player decide again.
 
-`/buyin`, `/quit` and `/ludoman` also take an optional `operation_id` (8–64 characters). The app makes one when a confirmation opens and keeps it while the confirmation stays open after a lost response, so confirming again repeats the same operation: if it was already recorded, the server returns the current state without writing or announcing it again. After an answer from the server (the action was refused) the app starts a new operation. Recorded ids live in the `web_operations` table.
+`/buyin`, `/quit` and `/ludoman` also take an optional `operation_id` (8–64 characters). The app makes one when a confirmation opens and keeps it while the confirmation stays open after a lost response, so confirming again repeats the same operation: if it was already recorded, the server returns the current state without writing or announcing it again. After a lost response the app also locks the amount, so only the original request can be repeated; changing the amount takes a new confirmation. After an answer from the server (the action was refused) the app starts a new operation. Recorded ids live in the `web_operations` table with the game and the request (`action:user_id:amount`); an id that comes back with a different game, player, action or amount writes nothing and gets `409 operation_mismatch`.
+
+The bot's confirmations (`/quit N`, `/endgame`) follow the same rule as the web's: the bot remembers the game active when it showed the buttons and checks it inside the write transaction. If that game has ended or another one is active, it writes nothing, drops the confirmation and asks to repeat the command.
 
 Bot and API are separate processes over one SQLite file. Each write (web and bot: start, buy-in, Ludoman top-up, quit, end) runs its checks and the insert in one transaction that starts with `BEGIN IMMEDIATE` (`engine.begin_immediate`), so two quits cannot both pass the same bank check. Telegram calls (names, group messages) happen outside that transaction.
 
@@ -91,6 +93,8 @@ The **Турниры** tab (`/app/tournaments`) uses `/api/tournament` over the 
 | `POST /end` | admin | close the tournament once every place is assigned (or nobody registered) |
 
 Every action but `/start` names what its confirmation was opened for: `{"tournament_id": N, "stage": "registration" | "running"}`. The same action means different things at different stages (`/leave` cancels a registration before the seating and records a bust-out with a place after it), so if the open tournament or its stage differs, the server writes nothing and returns `409 tournament_changed`; the app refreshes and asks again.
+
+Tournament repositories only `flush()`; the caller commits once. The API and the bot (`engine.write_transaction`) both take `BEGIN IMMEDIATE` before the first check and hold it until the result is written, so a seating cannot slip in between a `/leave` stage check and its write.
 
 The navigation shows a gold dot on **Турниры** while registration is open or the tournament runs, like the dot on **Игра** for an active game; the layout loads both states once on start, and each tab keeps polling its own.
 

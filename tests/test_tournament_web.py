@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 def setUpModule():
@@ -186,6 +187,41 @@ class TournamentApiTests(unittest.TestCase):
         self.assertEqual(self.error(res), (409, "tournament_changed"))
         ranks = {p["rank"] for p in self.participants(self.player.get("/api/tournament").json()).values()}
         self.assertEqual(ranks, {None})
+
+    def test_seating_cannot_slip_into_a_leave(self):
+        """Another connection tries to write right after the player is saved inside `/leave`."""
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.exc import OperationalError
+
+        from domain.repository.player_repository import PlayerRepository
+
+        self.admin.post("/api/tournament/start")
+        self.act(self.admin, "join")
+        self.act(self.player, "join")
+        other = create_engine(f"sqlite:///{DB_PATH}", connect_args={"timeout": 0})
+        self.addCleanup(other.dispose)
+        original = PlayerRepository.get_or_create
+        blocked = []
+
+        def get_or_create(repository, data):
+            player = original(repository, data)
+            try:
+                with other.begin() as connection:
+                    connection.execute(
+                        text("UPDATE tournaments SET is_shuffled = 1, start_time = created_at")
+                    )
+                blocked.append(False)
+            except OperationalError:
+                blocked.append(True)
+            return player
+
+        with patch.object(PlayerRepository, "get_or_create", get_or_create):
+            res = self.act(self.player, "leave")
+
+        self.assertEqual(blocked, [True])
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(list(self.participants(res.json())), [self.dev1_id])
+        self.assertEqual(res.json()["tournament"]["status"], "Pending")
 
     def test_stale_confirmation_does_not_act_on_the_next_tournament(self):
         self.admin.post("/api/tournament/start")

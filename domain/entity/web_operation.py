@@ -12,6 +12,7 @@ class WebOperation(Base):
     __tablename__ = "web_operations"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     game_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # `action:user_id:amount`, compared when the id comes again
     action: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

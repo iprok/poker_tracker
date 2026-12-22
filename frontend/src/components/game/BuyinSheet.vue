@@ -11,6 +11,8 @@ const props = defineProps<{
   line: GamePlayer | null
   loading: boolean
   errorText?: string
+  /** Ответ на запрос потерян: сумму менять нельзя, повторить можно только тот же запрос. */
+  unanswered?: boolean
 }>()
 const emit = defineEmits<{ confirm: [count: number]; cancel: [] }>()
 
@@ -66,7 +68,7 @@ function step(direction: 1 | -1): void {
         type="button"
         :aria-label="$t('game.less')"
         class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary transition-colors hover:bg-card disabled:opacity-50"
-        :disabled="loading || count <= 1"
+        :disabled="loading || unanswered || count <= 1"
         @click="step(-1)"
       >
         <Minus class="size-5" aria-hidden="true" />
@@ -80,14 +82,14 @@ function step(direction: 1 | -1): void {
         :aria-label="$t('game.buyin.size')"
         :aria-valuetext="$t('game.chipsValue', { chips: formatChips(chips) })"
         data-testid="buyin-slider"
-        class="h-12 min-w-0 flex-1 cursor-pointer accent-gold"
-        :disabled="loading"
+        class="h-12 min-w-0 flex-1 cursor-pointer accent-gold disabled:opacity-50"
+        :disabled="loading || unanswered"
       />
       <button
         type="button"
         :aria-label="$t('game.more')"
         class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary transition-colors hover:bg-card disabled:opacity-50"
-        :disabled="loading || count >= max"
+        :disabled="loading || unanswered || count >= max"
         @click="step(1)"
       >
         <Plus class="size-5" aria-hidden="true" />
@@ -98,7 +100,7 @@ function step(direction: 1 | -1): void {
       <span>{{ formatChips(max * rules.chip_count) }}</span>
     </div>
 
-    <dl class="mt-4 flex flex-col gap-1 rounded-xl bg-secondary p-3 text-sm">
+    <dl v-if="!unanswered" class="mt-4 flex flex-col gap-1 rounded-xl bg-secondary p-3 text-sm">
       <div class="flex justify-between gap-3">
         <dt class="text-muted-foreground">{{ $t('game.buyin.total') }}</dt>
         <dd class="font-semibold tabular-nums">

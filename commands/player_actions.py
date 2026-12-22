@@ -51,6 +51,18 @@ def get_current_game_id(session, context):
     return game.id
 
 
+STALE_CONFIRMATION_TEXT = (
+    "Игра завершилась или сменилась, пока было открыто подтверждение. "
+    "Ничего не записано, повторите команду."
+)
+
+
+def active_game_id() -> int | None:
+    with Session() as session:
+        game = GameRepository(session).find_active_game()
+        return game.id if game else None
+
+
 def _game_sum(session, game_id, action, column):
     return (
         session.query(PlayerAction)
@@ -219,6 +231,13 @@ class PlayerActions:
     @staticmethod
     @restrict_to_members_and_private
     async def quit(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await PlayerActions._quit(update, context)
+
+    @staticmethod
+    async def _quit(
+        update: Update, context: ContextTypes.DEFAULT_TYPE, expected_game_id: int | None = None
+    ):
+        """With `expected_game_id`, quits only the game the confirmation was shown for."""
         if not update.effective_user:
             print("ERROR: quit: no user information")
             return
@@ -233,7 +252,12 @@ class PlayerActions:
             # through the web would otherwise let both pass the same bank check.
             begin_immediate(session)
             current_game_id = get_current_game_id(session, context)
-            error = PlayerActions._quit_error(session, current_game_id, user.id, context.args)
+            if expected_game_id is not None and current_game_id != expected_game_id:
+                error = STALE_CONFIRMATION_TEXT
+            else:
+                error = PlayerActions._quit_error(
+                    session, current_game_id, user.id, context.args
+                )
             if error is None:
                 chips_left = int(context.args[0])
                 amount = (chips_left / CHIP_COUNT) * CHIP_VALUE
@@ -617,8 +641,16 @@ class PlayerActions:
         if match:
             amount = float(match.group(1))
 
-            # Сохраняем сумму в контексте пользователя для подтверждения
+            game_id = active_game_id()
+            if game_id is None:
+                await MessageSender.send_to_current_channel(
+                    update, context, "Сначала начните игру командой /startgame."
+                )
+                return
+
+            # Подтверждение действует только для игры, активной при показе кнопок
             context.user_data["pending_quit_amount"] = amount
+            context.user_data["pending_quit_game_id"] = game_id
 
             # Создаем клавиатуру подтверждения
             confirm_keyboard = [
@@ -645,10 +677,9 @@ class PlayerActions:
             if "Да, вывести" in update.message.text:
                 # Устанавливаем аргументы для команды quit
                 context.args = [amount]
-                await PlayerActions.quit(update, context)
-
-                # Очищаем временные данные
                 del context.user_data["pending_quit_amount"]
+                game_id = context.user_data.pop("pending_quit_game_id")
+                await PlayerActions._quit(update, context, game_id)
 
                 # Возвращаем основное меню
                 await PlayerActions.close_menu(update, context)
@@ -661,6 +692,7 @@ class PlayerActions:
                 )
                 await PlayerActions.close_menu(update, context)
                 del context.user_data["pending_quit_amount"]
+                del context.user_data["pending_quit_game_id"]
         else:
             await MessageSender.send_to_current_channel(
                 update, context, "Не найдено ожидающих подтверждения действий."

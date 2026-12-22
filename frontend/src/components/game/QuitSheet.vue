@@ -16,6 +16,10 @@ const props = defineProps<{
   isAdmin?: boolean
   /** Идёт добор от Ludoman: окно остаётся открытым, после добора выход проходит. */
   toppingUp?: boolean
+  /** Ответ на запрос потерян: сумму менять нельзя, повторить можно только тот же запрос. */
+  unanswered?: boolean
+  /** То же для добора: фишки запроса, на который не пришёл ответ. */
+  unansweredTopUp?: number | null
 }>()
 const emit = defineEmits<{ confirm: [chips: number]; cancel: []; ludoman: [chips: number] }>()
 
@@ -27,11 +31,18 @@ watch(
   },
 )
 
-const problem = computed(() => quitProblem(chips.value, props.rules, props.bankChips))
-const shortfall = computed(() => ludomanShortfall(chips.value, props.rules, props.bankChips))
+// Потерянный выход мог записаться и уменьшить банк: проверка по банку помешала бы его повторить
+const problem = computed(() =>
+  props.unanswered ? null : quitProblem(chips.value, props.rules, props.bankChips),
+)
+const shortfall = computed(() =>
+  props.unanswered ? 0 : ludomanShortfall(chips.value, props.rules, props.bankChips),
+)
+const topUpChips = computed(() => props.unansweredTopUp ?? shortfall.value)
 // Шкала — на весь лимит выхода, а не до банка: у игрока бывает больше фишек, чем записано
 const sliderMax = computed(() => props.rules.max_quit_chips)
 const busy = computed(() => props.loading || !!props.toppingUp)
+const amountLocked = computed(() => busy.value || !!props.unanswered || !!props.unansweredTopUp)
 const money = computed(() => (problem.value ? 0 : chipsToMoney(chips.value, props.rules)))
 const result = computed(() =>
   props.line ? props.line.quit_amount + money.value - props.line.buyin_amount : money.value,
@@ -75,7 +86,7 @@ function step(direction: 1 | -1): void {
         type="button"
         :aria-label="$t('game.less')"
         class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary transition-colors hover:bg-card disabled:opacity-50"
-        :disabled="busy || chips <= 0"
+        :disabled="amountLocked || chips <= 0"
         @click="step(-1)"
       >
         <Minus class="size-5" aria-hidden="true" />
@@ -89,14 +100,14 @@ function step(direction: 1 | -1): void {
         :aria-label="$t('game.quit.slider')"
         :aria-valuetext="$t('game.chipsValue', { chips: formatChips(chips) })"
         data-testid="quit-slider"
-        class="h-12 min-w-0 flex-1 cursor-pointer accent-gold"
-        :disabled="busy"
+        class="h-12 min-w-0 flex-1 cursor-pointer accent-gold disabled:opacity-50"
+        :disabled="amountLocked"
       />
       <button
         type="button"
         :aria-label="$t('game.more')"
         class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary transition-colors hover:bg-card disabled:opacity-50"
-        :disabled="busy || chips >= rules.max_quit_chips"
+        :disabled="amountLocked || chips >= rules.max_quit_chips"
         @click="step(1)"
       >
         <Plus class="size-5" aria-hidden="true" />
@@ -107,7 +118,7 @@ function step(direction: 1 | -1): void {
       <span>{{ formatChips(sliderMax) }}</span>
     </div>
 
-    <dl class="mt-4 flex flex-col gap-1 rounded-xl bg-secondary p-3 text-sm">
+    <dl v-if="!unanswered" class="mt-4 flex flex-col gap-1 rounded-xl bg-secondary p-3 text-sm">
       <div class="flex justify-between gap-3">
         <dt class="text-muted-foreground">{{ $t('game.quit.payout') }}</dt>
         <dd class="font-semibold tabular-nums">{{ formatMoney(money, rules.currency) }}</dd>
@@ -139,14 +150,14 @@ function step(direction: 1 | -1): void {
         data-testid="ludoman-topup"
         class="mt-3 min-h-12 w-full rounded-xl border border-gold/50 bg-background px-4 font-semibold text-gold transition-colors hover:bg-gold/10 disabled:opacity-50"
         :disabled="busy"
-        @click="emit('ludoman', shortfall)"
+        @click="emit('ludoman', topUpChips)"
       >
         {{
           toppingUp
             ? $t('game.quit.toppingUp')
             : $t('game.quit.topUp', {
-                chips: formatChips(shortfall),
-                money: formatMoney(chipsToMoney(shortfall, rules), rules.currency),
+                chips: formatChips(topUpChips),
+                money: formatMoney(chipsToMoney(topUpChips, rules), rules.currency),
               })
         }}
       </button>

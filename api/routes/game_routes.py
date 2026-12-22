@@ -254,7 +254,9 @@ def build_game_router(
             )
         state = act(
             user,
-            lambda _actor: service.ludoman_buyin(body.chips, body.game_id, body.operation_id),
+            lambda actor: service.ludoman_buyin(
+                actor, body.chips, body.game_id, body.operation_id
+            ),
         )
         name = escape(service.ludoman.name)
         announce(

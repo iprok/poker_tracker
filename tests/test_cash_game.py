@@ -289,6 +289,82 @@ class CashGameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.actions("start_game")), 1)
         self.assertEqual(len(self.actions("buyin")), 2)
 
+    async def test_stale_end_confirmation_does_not_end_the_next_game(self):
+        await self.start_and_buy()
+        self.update.message.text = "/endgame"
+        await GameManagement.handle_endgame_command(self.update, self.context)
+        await GameManagement.end_game(self.update, self.context)
+        await GameManagement.start_game(self.update, self.context)
+        self.update.message.text = "Да, завершить игру"
+        await GameManagement.handle_confirmation(self.update, self.context)
+        with engine.Session() as session:
+            self.assertIsNone(session.query(Game).order_by(Game.id.desc()).first().end_time)
+        self.assertEqual(len(self.actions("end_game")), 1)
+        self.assertNotIn("pending_endgame", self.context.user_data)
+        self.assertIn("повторите команду", self.replies())
+
+    async def test_stale_quit_confirmation_does_not_quit_the_next_game(self):
+        await self.start_and_buy()
+        self.update.message.text = "/quit 1500"
+        await PlayerActions.handle_quit_command(self.update, self.context)
+        await GameManagement.end_game(self.update, self.context)
+        await self.start_and_buy()
+        self.update.message.text = "Да, вывести 1500"
+        await PlayerActions.handle_confirmation(self.update, self.context)
+        self.assertEqual(self.actions("quit"), [])
+        self.assertNotIn("pending_quit_amount", self.context.user_data)
+        self.assertNotIn("pending_quit_game_id", self.context.user_data)
+        self.assertIn("повторите команду", self.replies())
+
+    async def test_confirmation_is_not_offered_without_a_game(self):
+        self.update.message.text = "/endgame"
+        await GameManagement.handle_endgame_command(self.update, self.context)
+        self.update.message.text = "/quit 1500"
+        await PlayerActions.handle_quit_command(self.update, self.context)
+        self.assertEqual(self.context.user_data, {})
+
+    async def test_bot_tournament_commands_commit_or_release_the_lock(self):
+        from bot_main import DIContainer
+        from commands.tournament_management import TournamentManagement
+        from domain.entity.player_tournament_action import PlayerTournamentAction
+
+        di = DIContainer(db_session=engine.session)
+        public, private = AsyncMock(), AsyncMock()
+        bot = TournamentManagement(
+            di.get_start_tournament_use_case(),
+            di.get_end_tournament_use_case(),
+            di.get_register_player_use_case(),
+            di.get_eliminate_player_use_case(),
+            di.get_tournament_summary_use_case(),
+            di.get_shuffle_players_use_case(),
+            di.get_kick_player_use_case(),
+            di.write_transaction,
+            public,
+            private,
+        )
+        self.context.bot.set_my_commands = AsyncMock()
+        self.update.effective_user = SimpleNamespace(
+            id=101, username="alice", first_name="Alice", last_name=None, full_name="Alice"
+        )
+
+        def ranks():
+            with engine.Session() as session:
+                # Fails with "database is locked" if a command left its transaction open.
+                engine.begin_immediate(session)
+                return [a.rank for a in session.query(PlayerTournamentAction).all()]
+
+        await bot.start_tournament(self.update, self.context)
+        await bot.eliminate_player(self.update, self.context)
+        self.assertIn("не участвуете", private.reply.await_args.args[1])
+        self.assertEqual(ranks(), [])
+        await bot.register_player(self.update, self.context)
+        self.assertEqual(ranks(), [None])
+        await bot.shuffle_players(self.update, self.context)
+        await bot.eliminate_player(self.update, self.context)
+        self.assertEqual(ranks(), [1])
+        await bot.end_tournament(self.update, self.context)
+        self.assertIn("Турнир завершен", private.reply.await_args.args[1])
+
     async def test_cancel_end_clears_confirmation(self):
         await self.start_and_buy()
         self.update.message.text = "/endgame"

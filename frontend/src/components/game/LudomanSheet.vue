@@ -13,6 +13,8 @@ const props = defineProps<{
   ludomanChips: number
   loading: boolean
   errorText?: string
+  /** Ответ на запрос потерян: сумму менять нельзя, повторить можно только тот же запрос. */
+  unanswered?: boolean
 }>()
 const emit = defineEmits<{ confirm: [chips: number]; cancel: [] }>()
 
@@ -61,8 +63,8 @@ function step(direction: 1 | -1): void {
       <button
         type="button"
         :aria-label="$t('game.less')"
-        class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary transition-colors hover:bg-card"
-        :disabled="loading"
+        class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary transition-colors hover:bg-card disabled:opacity-50"
+        :disabled="loading || unanswered"
         @click="step(-1)"
       >
         <Minus class="size-5" aria-hidden="true" />
@@ -75,14 +77,14 @@ function step(direction: 1 | -1): void {
         :step="rules.quit_step"
         :aria-label="$t('game.chips')"
         data-testid="ludoman-chips"
-        class="h-12 min-w-0 flex-1 rounded-xl border border-border bg-background px-3 text-center text-xl font-bold tabular-nums focus:border-gold focus:outline-none"
-        :disabled="loading"
+        class="h-12 min-w-0 flex-1 rounded-xl border border-border bg-background px-3 text-center text-xl font-bold tabular-nums focus:border-gold focus:outline-none disabled:opacity-50"
+        :disabled="loading || unanswered"
       />
       <button
         type="button"
         :aria-label="$t('game.more')"
-        class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary transition-colors hover:bg-card"
-        :disabled="loading"
+        class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary transition-colors hover:bg-card disabled:opacity-50"
+        :disabled="loading || unanswered"
         @click="step(1)"
       >
         <Plus class="size-5" aria-hidden="true" />
@@ -93,13 +95,13 @@ function step(direction: 1 | -1): void {
         v-for="option in quick"
         :key="option"
         type="button"
-        class="min-h-11 rounded-lg border text-sm font-semibold tabular-nums transition-colors"
+        class="min-h-11 rounded-lg border text-sm font-semibold tabular-nums transition-colors disabled:opacity-50"
         :class="
           chips === option
             ? 'border-gold bg-gold/15 text-gold'
             : 'border-border bg-secondary hover:bg-card'
         "
-        :disabled="loading"
+        :disabled="loading || unanswered"
         @click="chips = option"
       >
         {{ formatChips(option) }}

@@ -35,6 +35,8 @@ export default {
     chips_not_multiple: 'The number of chips must be a multiple of the cash-out step',
     chips_exceed_max: 'You cannot cash out that many chips at once',
     chips_exceed_bank: 'The bank holds fewer chips than you entered',
+    operation_mismatch:
+      'This operation was already recorded with different details. Check your line',
     game_changed:
       'The game changed while the confirmation was open. Check the screen and try again',
     tournament_changed:

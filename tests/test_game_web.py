@@ -328,6 +328,22 @@ class GameApiTests(unittest.TestCase):
         self.act(self.dev1, "buyin", {"count": 1, "operation_id": "op-buyin-0002"})
         self.assertEqual(len(self.actions("buyin")), 4)
 
+    def test_operation_id_is_refused_for_a_different_request(self):
+        self.act(self.dev1, "start")
+        operation = {"operation_id": "op-buyin-0001"}
+        self.act(self.dev1, "buyin", {"count": 1, **operation})
+        for client, action, body in (
+            (self.dev1, "buyin", {"count": 3}),
+            (self.dev2, "buyin", {"count": 1}),
+            (self.dev1, "quit", {"chips": 1500}),
+            (self.dev1, "ludoman", {"chips": 1500}),
+        ):
+            res = self.act(client, action, {**body, **operation})
+            self.assertEqual(
+                (res.status_code, res.json()["error"]["code"]), (409, "operation_mismatch"), action
+            )
+        self.assertEqual(self.dev1.get("/api/game").json()["game"]["bank_chips"], 3000)
+
     def test_refused_operation_can_be_retried(self):
         self.act(self.dev1, "start")
         self.act(self.dev2, "buyin")

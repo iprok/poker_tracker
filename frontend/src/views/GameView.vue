@@ -28,6 +28,9 @@ const sheetError = ref<string | undefined>(undefined)
 /** Игра и операция, для которых открыто окно; добор из окна выхода — своя операция. */
 const target = ref<ActionTarget>({ gameId: null, operationId: newOperationId() })
 let topUpOperationId = newOperationId()
+/** Ответ на запрос потерян: до ответа сервера можно повторить только его, с той же суммой. */
+const unanswered = ref(false)
+const unansweredTopUp = ref<number | null>(null)
 
 onMounted(() => void store.refresh())
 usePolling(() => store.refresh(), POLL_MS)
@@ -49,14 +52,17 @@ function open(action: GameAction): void {
   sheetError.value = undefined
   target.value = { gameId: store.game?.id ?? null, operationId: newOperationId() }
   topUpOperationId = newOperationId()
+  unanswered.value = false
+  unansweredTopUp.value = null
   sheet.value = action
 }
 
 /**
  * `renew` — сервер ответил и ничего не записал: следующий тап — уже новая операция.
  * null — у действия нет ID операции (старт, завершение): их повтор сервер и так отклонит.
+ * `keep` — ответа нет: повторять можно только тот же запрос.
  */
-function failed(e: unknown, renew: (() => void) | null): void {
+function failed(e: unknown, renew: (() => void) | null, keep?: () => void): void {
   void store.refresh()
   if (e instanceof ApiError && STALE_GAME_CODES.has(e.code)) {
     // Подтверждение было для другой игры: закрываем, игрок увидит новый экран и решит заново
@@ -66,6 +72,7 @@ function failed(e: unknown, renew: (() => void) | null): void {
   }
   if (renew && e instanceof ApiError && e.status === 0) {
     // Ответа нет, но запрос мог дойти: ID операции оставляем, повтор не запишет его дважды
+    keep?.()
     sheetError.value = t('game.view.noAnswer')
     return
   }
@@ -83,9 +90,17 @@ async function topUpFromQuit(chips: number): Promise<void> {
   try {
     await store.run('ludoman', chips, { ...target.value, operationId: topUpOperationId })
     topUpOperationId = newOperationId()
+    unansweredTopUp.value = null
     toast.show(t(DONE.ludoman))
   } catch (e) {
-    failed(e, () => (topUpOperationId = newOperationId()))
+    failed(
+      e,
+      () => {
+        topUpOperationId = newOperationId()
+        unansweredTopUp.value = null
+      },
+      () => (unansweredTopUp.value = chips),
+    )
   }
 }
 
@@ -99,7 +114,13 @@ async function confirm(action: GameAction, value = 0): Promise<void> {
     const retriable = action === 'buyin' || action === 'quit' || action === 'ludoman'
     failed(
       e,
-      retriable ? () => (target.value = { ...target.value, operationId: newOperationId() }) : null,
+      retriable
+        ? () => {
+            target.value = { ...target.value, operationId: newOperationId() }
+            unanswered.value = false
+          }
+        : null,
+      () => (unanswered.value = true),
     )
   }
 }
@@ -217,6 +238,7 @@ const endText = computed(() => {
           :line="store.myLine"
           :loading="store.pending === 'buyin'"
           :error-text="sheetError"
+          :unanswered="unanswered"
           @confirm="(count) => confirm('buyin', count)"
           @cancel="close"
         />
@@ -241,6 +263,8 @@ const endText = computed(() => {
           :topping-up="store.pending === 'ludoman'"
           :is-admin="isAdmin"
           :error-text="sheetError"
+          :unanswered="unanswered"
+          :unanswered-top-up="unansweredTopUp"
           @confirm="(chips) => confirm('quit', chips)"
           @ludoman="topUpFromQuit"
           @cancel="close"
@@ -252,6 +276,7 @@ const endText = computed(() => {
           :ludoman-chips="store.game.ludoman_chips"
           :loading="store.pending === 'ludoman'"
           :error-text="sheetError"
+          :unanswered="unanswered"
           @confirm="(chips) => confirm('ludoman', chips)"
           @cancel="close"
         />

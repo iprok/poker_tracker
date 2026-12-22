@@ -145,6 +145,7 @@ def build_tournament_control_router(
                         )
                 try:
                     text = await run(UseCases(session))
+                    session.commit()
                 except RuntimeError as exc:
                     session.rollback()
                     raise conflict("tournament_rule", str(exc)) from None

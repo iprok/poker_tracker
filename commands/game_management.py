@@ -9,7 +9,11 @@ from telegram.ext import ContextTypes
 from decorators import restrict_to_members_and_private
 from config import CHANNEL_ID
 import re
-from commands.player_actions import PlayerActions
+from commands.player_actions import (
+    PlayerActions,
+    STALE_CONFIRMATION_TEXT,
+    active_game_id,
+)
 from utils import get_user_info
 
 
@@ -67,16 +71,28 @@ class GameManagement:
     @staticmethod
     @restrict_to_members_and_private
     async def end_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await GameManagement._end_game(update, context)
+
+    @staticmethod
+    async def _end_game(
+        update: Update, context: ContextTypes.DEFAULT_TYPE, expected_game_id: int | None = None
+    ):
+        """With `expected_game_id`, ends only the game the confirmation was shown for."""
         user_info = (
             await get_user_info(update.effective_user.id, context)
             if update.effective_user
             else None
         )
 
+        stale = False
         with Session() as session:
             begin_immediate(session)
             current_game = GameRepository(session).find_active_game()
-            if current_game is not None:
+            if expected_game_id is not None and (
+                current_game is None or current_game.id != expected_game_id
+            ):
+                stale = True
+            elif current_game is not None:
                 now = datetime.now(timezone.utc)
                 current_game.end_time = now  # type: ignore
                 if update.effective_user:
@@ -90,6 +106,12 @@ class GameManagement:
                         )
                     )
                 session.commit()
+
+        if stale:
+            await MessageSender.send_to_current_channel(
+                update, context, STALE_CONFIRMATION_TEXT
+            )
+            return
 
         context.bot_data.pop("current_game_id", None)
         if current_game is None:
@@ -108,8 +130,15 @@ class GameManagement:
         match = re.search(r"(?:@\w+\s+)?/endgame", update.message.text)
 
         if match:
-            # Сохраняем в контексте подтверждение начала завершения игры
-            context.user_data["pending_endgame"] = True
+            game_id = active_game_id()
+            if game_id is None:
+                await MessageSender.send_to_current_channel(
+                    update, context, "Игра не начата."
+                )
+                return
+
+            # Подтверждение действует только для игры, активной при показе кнопок
+            context.user_data["pending_endgame"] = game_id
 
             # Создаем клавиатуру подтверждения
             confirm_keyboard = [
@@ -132,8 +161,8 @@ class GameManagement:
     async def handle_confirmation(update, context):
         if "pending_endgame" in context.user_data:
             if "Да, завершить игру" in update.message.text:
-                context.user_data.pop("pending_endgame", None)
-                await GameManagement.end_game(update, context)
+                game_id = context.user_data.pop("pending_endgame")
+                await GameManagement._end_game(update, context, game_id)
             elif "Нет, продолжить играть" in update.message.text:
                 context.user_data.pop("pending_endgame", None)
                 await MessageSender.send_to_current_channel(
