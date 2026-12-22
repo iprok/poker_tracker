@@ -85,7 +85,11 @@ class PlayerActionRepository(BaseRepository):
             .all()
         )
 
-        return [UserInfoEntity(user_id=row[0], username=row[1]) for row in rows]
+        # One multi buy-in writes several rows with the same timestamp: keep one row per player
+        users: dict[int, UserInfoEntity] = {}
+        for user_id, username in rows:
+            users.setdefault(user_id, UserInfoEntity(user_id=user_id, username=username))
+        return list(users.values())
 
     def get_all_user_actions(self, user_id: int) -> List[PlayerAction]:
         return (

@@ -62,6 +62,7 @@ async def post_init(application: Application) -> None:
         get_tournament_summary_use_case=di_container.get_tournament_summary_use_case(),
         shuffle_players_use_case=di_container.get_shuffle_players_use_case(),
         kick_player_use_case=di_container.get_kick_player_use_case(),
+        write_transaction=di_container.write_transaction,
         notification_public_tournament_channel_service=di_container.get_notification_public_tournament_channel_service(),
         notification_bot_channel_service=di_container.get_notification_bot_channel_service(),
     )
