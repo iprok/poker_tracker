@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from config import CHANNEL_ID, ANNOUNCE_GAME_DURATION
 from engine import Session, begin_immediate
 from domain.entity.game_timeout import GameTimeout
-from domain.service.game_timeout_service import CHECK_INTERVAL, check_game_timeout
+from domain.service.game_timeout_service import CHECK_INTERVAL, CLOSURE_GRACE, check_game_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,11 @@ async def check_timeouts(application):
 
 
 async def timeout_loop(application):
-    logger.info("Cash-game timeout loop started: poll=300s closure_grace=30min")
+    logger.info(
+        "Cash-game timeout loop started: poll=%ds closure_grace=%dmin",
+        CHECK_INTERVAL.total_seconds(),
+        CLOSURE_GRACE.total_seconds() / 60,
+    )
     while True:
         try:
             await check_timeouts(application)
