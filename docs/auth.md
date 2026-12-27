@@ -1,6 +1,6 @@
 # Web login
 
-Every `/api/*` data endpoint requires a session. The frontend sends users without one to `/app/login.html`.
+Every `/api/*` data endpoint requires a session. The frontend sends users without one to `/app/login`.
 
 ## Configuration (`config.json` → `auth`)
 
@@ -25,6 +25,30 @@ Every `/api/*` data endpoint requires a session. The frontend sends users withou
 1. Pull the code, add `auth.jwt_secret` to `config.json` (at least 32 characters: `openssl rand -hex 32`). The API refuses to start without it.
 2. Build the web app: `make frontend` (`npm ci && npm run build` in `frontend/`). Neither `make up` nor the Docker image builds it, and without `frontend/dist` the API answers `/` with 503 and `/app/` with 404. Rebuild after every update, or the API keeps serving the old build.
 3. Start or restart the API and the bot (`make up`). On start both create missing tables; existing ones and their data are left as they are.
+
+## Serving under a URL prefix
+
+The default paths are `/app/` for the PWA and `/api/` for the API. To serve both under
+`https://example.org/poker/`, set the top-level `"url_prefix": "/poker"` in `config.json`.
+A trailing slash is optional. Set `auth.telegram_redirect_uri` to
+`https://example.org/poker/api/auth/telegram/callback` and register that exact URL with @BotFather.
+Keep `frontend_origins` as origins without paths.
+
+Run `make frontend` after changing the prefix and restart the API. Vite reads the prefix at
+build time. The PWA starts at `/poker/`, login is at `/poker/login` and API calls use `/poker/api/`.
+
+Forward the full path to FastAPI. Replace any separate static alias and API rewrite for this prefix.
+Keep existing access checks in the shared location.
+
+```nginx
+location = /poker { return 301 /poker/; }
+location ^~ /poker/ {
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_pass http://127.0.0.1:8000;
+}
+```
 
 ## Local development
 

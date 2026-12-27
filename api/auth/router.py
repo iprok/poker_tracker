@@ -7,7 +7,7 @@ import secrets
 from dataclasses import dataclass
 from hmac import compare_digest
 from typing import Annotated, Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -17,13 +17,10 @@ from api.auth.errors import LoginError
 from api.auth.settings import AuthSettings
 from api.auth.telegram_oidc import TelegramOidcClient
 from api.auth.tokens import OAuthState, SessionUser, TokenCodec
+from api.web_paths import WebPaths
 
 logger = logging.getLogger("poker.auth")
 
-API_PREFIX = "/api"
-APP_PREFIX = "/app/"
-LOGIN_PAGE = f"{APP_PREFIX}login"
-OAUTH_CALLBACK_PATH = f"{API_PREFIX}/auth/telegram/callback"
 OAUTH_COOKIE_MAX_AGE = 600
 SECONDS_PER_DAY = 86400
 
@@ -55,16 +52,20 @@ class DevLoginIn(BaseModel):
     user: Literal["dev1", "dev2", "dev3"]
 
 
-def sanitize_redirect(value: str | None) -> str:
+def sanitize_redirect(value: str | None, paths: WebPaths = WebPaths()) -> str:
     """Only same-origin paths inside the app are allowed: no open redirect via `redirect=`."""
     if (
         not value
-        or not value.startswith(APP_PREFIX)
+        or not value.startswith(paths.app)
         or "//" in value
         or "\\" in value
         or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
     ):
-        return APP_PREFIX
+        return paths.app
+    # Browsers normalize encoded dot segments before navigating.
+    path = unquote(urlsplit(value).path)
+    if paths.is_api(path) or any(part in (".", "..") for part in path.split("/")):
+        return paths.app
     return value
 
 
@@ -78,16 +79,18 @@ class Auth:
     require_user: Any
 
 
-def build_auth(settings: AuthSettings, oidc: TelegramOidcClient) -> Auth:
+def build_auth(
+    settings: AuthSettings, oidc: TelegramOidcClient, *, paths: WebPaths = WebPaths()
+) -> Auth:
     tokens = TokenCodec(settings)
-    router = APIRouter(prefix=f"{API_PREFIX}/auth", tags=["Auth"])
+    router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
     def set_session_cookie(response: Response, user: SessionUser) -> None:
         response.set_cookie(
             settings.session_cookie_name,
             tokens.issue_session(user),
             max_age=settings.jwt_ttl_days * SECONDS_PER_DAY,
-            path=API_PREFIX,
+            path=paths.api,
             secure=settings.cookie_secure,
             httponly=True,
             samesite="lax",
@@ -96,7 +99,7 @@ def build_auth(settings: AuthSettings, oidc: TelegramOidcClient) -> Auth:
     def clear_oauth_cookie(response: Response) -> None:
         response.delete_cookie(
             settings.oauth_cookie_name,
-            path=OAUTH_CALLBACK_PATH,
+            path=paths.callback,
             secure=settings.cookie_secure,
             httponly=True,
             samesite="lax",
@@ -105,7 +108,7 @@ def build_auth(settings: AuthSettings, oidc: TelegramOidcClient) -> Auth:
     def login_error(code: str) -> RedirectResponse:
         logger.warning("auth.login_failed reason=%s", code)
         response = RedirectResponse(
-            f"{LOGIN_PAGE}?error={quote(code)}", status_code=status.HTTP_302_FOUND
+            f"{paths.app}login?error={quote(code)}", status_code=status.HTTP_302_FOUND
         )
         clear_oauth_cookie(response)
         response.headers["Cache-Control"] = "no-store"
@@ -135,7 +138,7 @@ def build_auth(settings: AuthSettings, oidc: TelegramOidcClient) -> Auth:
         response = Response(status_code=status.HTTP_204_NO_CONTENT)
         response.delete_cookie(
             settings.session_cookie_name,
-            path=API_PREFIX,
+            path=paths.api,
             secure=settings.cookie_secure,
             httponly=True,
             samesite="lax",
@@ -149,7 +152,7 @@ def build_auth(settings: AuthSettings, oidc: TelegramOidcClient) -> Auth:
             state=secrets.token_urlsafe(32),
             nonce=secrets.token_urlsafe(32),
             code_verifier=secrets.token_urlsafe(64),
-            redirect=sanitize_redirect(redirect),
+            redirect=sanitize_redirect(redirect, paths),
         )
         digest = hashlib.sha256(payload.code_verifier.encode("ascii")).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
@@ -165,7 +168,7 @@ def build_auth(settings: AuthSettings, oidc: TelegramOidcClient) -> Auth:
             settings.oauth_cookie_name,
             tokens.issue_oauth_state(payload),
             max_age=OAUTH_COOKIE_MAX_AGE,
-            path=OAUTH_CALLBACK_PATH,
+            path=paths.callback,
             secure=settings.cookie_secure,
             httponly=True,
             samesite="lax",
@@ -199,7 +202,9 @@ def build_auth(settings: AuthSettings, oidc: TelegramOidcClient) -> Auth:
             return login_error(exc.code)
         user = SessionUser(identity.telegram_id, identity.name, identity.username)
         logger.info("auth.login_succeeded method=telegram")
-        response = RedirectResponse(sanitize_redirect(payload.redirect), status_code=status.HTTP_302_FOUND)
+        response = RedirectResponse(
+            sanitize_redirect(payload.redirect, paths), status_code=status.HTTP_302_FOUND
+        )
         set_session_cookie(response, user)
         clear_oauth_cookie(response)
         response.headers["Cache-Control"] = "no-store"

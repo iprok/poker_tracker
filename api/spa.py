@@ -1,9 +1,14 @@
 """Serves the built Vue SPA: unknown page paths get index.html so client-side routes survive a reload."""
 
+from pathlib import Path
+
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
+from starlette.routing import Match, Mount
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
+
+from api.web_paths import WebPaths
 
 # Must revalidate every time, or clients keep running an old release.
 NO_CACHE_FILES = {"index.html", "sw.js", "registerSW.js", "manifest.webmanifest"}
@@ -26,3 +31,16 @@ class SpaStaticFiles(StaticFiles):
             # Vite fingerprints these file names, so they never change in place.
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
+
+
+class SpaMount(Mount):
+    """Leave API 404s, method checks and trailing-slash redirects to FastAPI."""
+
+    def __init__(self, paths: WebPaths, directory: Path) -> None:
+        super().__init__(paths.app, SpaStaticFiles(directory=directory, html=True), name="frontend")
+        self.paths = paths
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if self.paths.is_api(scope.get("path", "")):
+            return Match.NONE, {}
+        return super().matches(scope)

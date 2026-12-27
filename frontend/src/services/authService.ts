@@ -24,6 +24,6 @@ export const authService = {
   /** Вход — полная навигация, не XHR. `appPath` — путь внутри приложения, уже прошедший safeRedirect. */
   loginUrl(appPath: string): string {
     const redirect = `${import.meta.env.BASE_URL}${appPath.replace(/^\//, '')}`
-    return `/api/auth/telegram/start?redirect=${encodeURIComponent(redirect)}`
+    return http.getUri({ url: '/auth/telegram/start', params: { redirect } })
   },
 }

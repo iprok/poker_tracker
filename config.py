@@ -29,4 +29,5 @@ ANNOUNCE_GAME_DURATION = config.get("announce_game_duration", False)
 
 # Web login: Telegram OIDC credentials, session JWT secret, dev login switch
 AUTH_CONFIG = config.get("auth", {})
+URL_PREFIX = config.get("url_prefix", "")
 FRONTEND_ORIGINS = config.get("frontend_origins", [])

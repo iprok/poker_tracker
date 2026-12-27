@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
 import { authService } from '../authService'
-import { toApiError } from '../http'
+import { http, toApiError } from '../http'
 
 function failed(status: number, data: unknown): AxiosError {
   const config = { headers: new AxiosHeaders() }
@@ -22,9 +22,13 @@ describe('toApiError', () => {
 })
 
 describe('authService.loginUrl', () => {
+  it('uses the same API base as authenticated requests', () => {
+    expect(http.getUri({ url: '/auth/me' })).toBe(`${__API_BASE__}/auth/me`)
+  })
+
   it('prefixes the app base so the backend accepts the redirect', () => {
     expect(authService.loginUrl('/stats')).toBe(
-      `/api/auth/telegram/start?redirect=${encodeURIComponent(`${import.meta.env.BASE_URL}stats`)}`,
+      `${__API_BASE__}/auth/telegram/start?redirect=${encodeURIComponent(`${import.meta.env.BASE_URL}stats`)}`,
     )
   })
 })

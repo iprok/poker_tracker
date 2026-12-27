@@ -20,7 +20,7 @@ export function setUnauthorizedHandler(handler: ((error: ApiError) => void) | nu
 }
 
 export const http = axios.create({
-  baseURL: '/api',
+  baseURL: __API_BASE__,
   withCredentials: true,
   timeout: 10000,
   headers: { 'X-Requested-With': 'poker-spa' },

@@ -16,10 +16,10 @@ from jwt.algorithms import RSAAlgorithm
 from api.auth.router import build_auth, sanitize_redirect
 from api.auth.settings import AuthSettings
 from api.auth.telegram_oidc import ISSUER, JWKS_URI, TOKEN_ENDPOINT, TelegramOidcClient
+from api.web_paths import WebPaths
 
 SECRET = "x" * 64
 CLIENT_ID = "123456"
-REDIRECT_URI = "https://poker.example/api/auth/telegram/callback"
 TELEGRAM_USER_ID = 424242
 
 
@@ -57,12 +57,18 @@ class FakeTelegram:
         return httpx.Response(404)
 
 
-def make_client(*, dev: bool = True, telegram: bool = True, fake: FakeTelegram | None = None) -> TestClient:
+def make_client(
+    *,
+    dev: bool = True,
+    telegram: bool = True,
+    fake: FakeTelegram | None = None,
+    paths: WebPaths = WebPaths(),
+) -> TestClient:
     settings = AuthSettings(
         jwt_secret=SECRET,
         telegram_client_id=CLIENT_ID if telegram else "",
         telegram_client_secret="client-secret" if telegram else "",
-        telegram_redirect_uri=REDIRECT_URI if telegram else "",
+        telegram_redirect_uri=f"https://poker.example{paths.callback}" if telegram else "",
         cookie_secure=False,
         dev_login_enabled=dev,
     )
@@ -73,11 +79,11 @@ def make_client(*, dev: bool = True, telegram: bool = True, fake: FakeTelegram |
         redirect_uri=settings.telegram_redirect_uri,
         transport=httpx.MockTransport(fake.handler),
     )
-    auth = build_auth(settings, oidc)
+    auth = build_auth(settings, oidc, paths=paths)
     app = FastAPI()
-    app.include_router(auth.router)
+    app.include_router(auth.router, prefix=paths.prefix)
 
-    @app.get("/api/users", dependencies=[auth.require_user])
+    @app.get(f"{paths.api}/users", dependencies=[auth.require_user])
     def users():
         return {"users": []}
 
@@ -149,6 +155,28 @@ class TelegramLoginTests(unittest.TestCase):
         self.assertEqual((res.status_code, res.headers["location"]), (302, "/app/tournaments.html"))
         me = client.get("/api/auth/me").json()
         self.assertEqual(me, {"telegram_id": TELEGRAM_USER_ID, "name": "Alice", "username": "alice"})
+
+    def test_prefixed_telegram_login_and_logout(self):
+        client = make_client(paths=WebPaths.from_config("/poker/"))
+        page = "/poker/tournaments/7?tab=players"
+        callback = "/poker/api/auth/telegram/callback"
+        start = client.get("/poker/api/auth/telegram/start", params={"redirect": page})
+        query = parse_qs(urlsplit(start.headers["location"]).query)
+        self.assertEqual(query["redirect_uri"], [f"https://poker.example{callback}"])
+        self.assertEqual([cookie.path for cookie in client.cookies.jar], [callback])
+
+        res = client.get(callback, params={"code": "c", "state": query["state"][0]})
+        self.assertEqual(res.headers["location"], page)
+        self.assertEqual([cookie.path for cookie in client.cookies.jar], ["/poker/api"])
+        self.assertEqual(client.get("/poker/api/users").status_code, 200)
+        self.assertEqual(client.post("/poker/api/auth/logout").status_code, 204)
+        self.assertEqual(client.get("/poker/api/users").status_code, 401)
+        self.assertEqual(client.get(callback).headers["location"], "/poker/login?error=state_mismatch")
+
+    def test_prefixed_return_path_stays_in_the_app(self):
+        paths = WebPaths.from_config("/poker")
+        for path in ("/app/", "/poker2/", "/poker/../", "/poker/%2E%2e/other", "/poker/api/auth/me"):
+            self.assertEqual(sanitize_redirect(path, paths), "/poker/", path)
 
     def test_state_mismatch_is_refused(self):
         fake = FakeTelegram()

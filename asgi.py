@@ -2,20 +2,21 @@ import logging
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from api.auth.router import DEV_USERS, build_auth
 from api.auth.settings import AuthSettings
 from api.auth.telegram_oidc import TelegramOidcClient
 from api.errors import install_error_handlers
-from api.spa import SpaStaticFiles
+from api.spa import SpaMount
 from api.routes import player_stats_routes, user_routes, tournament_routes
 from api.routes.club_routes import build_club_router
 from api.routes.game_routes import build_game_router
 from api.routes.my_stats_routes import build_my_stats_router
 from api.routes.tournament_control_routes import build_tournament_control_router
 from api.telegram_bot_api import MembershipChecker, TelegramBotApi
+from api.web_paths import WebPaths
 from config import (
     ADMIN_IDS,
     AUTH_CONFIG,
@@ -32,6 +33,7 @@ from config import (
     MAX_QUIT_CHIPS,
     STATS_BLOCKED_USER_IDS,
     TIMEZONE,
+    URL_PREFIX,
 )
 from db_init import init_db
 from domain.service.cash_game_service import Actor, CashGameService, GameRules
@@ -40,6 +42,7 @@ from engine import Session
 # The API may start before the bot ever ran: create missing tables (existing ones are untouched).
 init_db()
 
+paths = WebPaths.from_config(URL_PREFIX)
 auth_settings = AuthSettings.from_config(AUTH_CONFIG)
 auth = build_auth(
     auth_settings,
@@ -48,6 +51,7 @@ auth = build_auth(
         client_secret=auth_settings.telegram_client_secret,
         redirect_uri=auth_settings.telegram_redirect_uri,
     ),
+    paths=paths,
 )
 
 dev_user_ids = frozenset(
@@ -117,14 +121,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(auth.router)
-app.include_router(build_my_stats_router(Session, auth.require_user))
-app.include_router(player_stats_routes.router, dependencies=[auth.require_user])
-app.include_router(user_routes.router, dependencies=[auth.require_user])
-app.include_router(tournament_routes.router, dependencies=[auth.require_user])
-app.include_router(game_router)
-app.include_router(tournament_control_router)
-app.include_router(
+api = APIRouter()
+api.include_router(auth.router)
+api.include_router(build_my_stats_router(Session, auth.require_user))
+api.include_router(player_stats_routes.router, dependencies=[auth.require_user])
+api.include_router(user_routes.router, dependencies=[auth.require_user])
+api.include_router(tournament_routes.router, dependencies=[auth.require_user])
+api.include_router(game_router)
+api.include_router(tournament_control_router)
+api.include_router(
     build_club_router(
         Session,
         ZoneInfo(TIMEZONE),
@@ -134,12 +139,13 @@ app.include_router(
     ),
     dependencies=[auth.require_user],
 )
+app.include_router(api, prefix=paths.prefix)
 
 # Serving the PWA from the API origin lets one HTTPS endpoint cover both,
 # which service workers require, and avoids CORS for the frontend.
 FRONTEND_DIST = Path(__file__).parent / "frontend" / "dist"
 if FRONTEND_DIST.is_dir():
-    app.mount("/app", SpaStaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
+    app.router.routes.append(SpaMount(paths, FRONTEND_DIST))
 else:
     logging.getLogger("poker").warning("frontend/dist is missing: run `npm run build` in frontend/")
 
@@ -150,4 +156,4 @@ def read_root() -> Response:
         return PlainTextResponse(
             "The web app is not built: run `make frontend`, then restart the API.", status_code=503
         )
-    return RedirectResponse("/app/")
+    return RedirectResponse(paths.app)

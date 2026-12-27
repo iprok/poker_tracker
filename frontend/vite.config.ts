@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
@@ -5,15 +6,27 @@ import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-// The backend serves the build under /app/ and the API under /api/ on the same origin
-const BASE = '/app/'
+// Read at build time only. Never import config.json into the client bundle.
+function urlPrefix(): string {
+  const file = new URL('../config.json', import.meta.url)
+  if (!existsSync(file)) return ''
+  const { url_prefix: prefix = '' } = JSON.parse(readFileSync(file, 'utf8'))
+  if (typeof prefix !== 'string' || !/^(?:\/[A-Za-z0-9_-]+)*\/?$/.test(prefix)) {
+    throw new Error('config.json: "url_prefix" must be a URL path such as "/poker"')
+  }
+  return prefix.replace(/\/$/, '')
+}
 
 export default defineConfig(({ mode }) => {
   // Variables without the VITE_ prefix never reach the client bundle
   const env = loadEnv(mode, process.cwd(), '')
   const apiTarget = env.DEV_API_TARGET || 'http://127.0.0.1:8000'
+  const prefix = urlPrefix()
+  const base = prefix ? `${prefix}/` : '/app/'
+  const apiBase = `${prefix}/api`
   return {
-    base: BASE,
+    base,
+    define: { __API_BASE__: JSON.stringify(apiBase) },
     plugins: [
       vue(),
       tailwindcss(),
@@ -26,8 +39,8 @@ export default defineConfig(({ mode }) => {
           description: 'Учёт домашних покерных игр: закупы, выходы, статистика и турниры',
           lang: 'ru',
           display: 'standalone',
-          start_url: BASE,
-          scope: BASE,
+          start_url: base,
+          scope: base,
           background_color: '#121615',
           theme_color: '#121615',
           icons: [
@@ -43,7 +56,7 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           // API responses are never cached and /api is never answered with index.html
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [new RegExp(`^${apiBase}(?:[/?]|$)`)],
           globPatterns: ['**/*.{js,css,html,svg,png,webp,woff2,webmanifest}'],
           cleanupOutdatedCaches: true,
         },
@@ -54,7 +67,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       proxy: {
-        '/api': { target: apiTarget, changeOrigin: false },
+        [`${apiBase}/`]: { target: apiTarget, changeOrigin: false },
       },
     },
     test: {
