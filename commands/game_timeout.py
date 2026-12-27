@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, timezone
 
 from config import CHANNEL_ID, ANNOUNCE_GAME_DURATION
-from engine import Session
+from engine import Session, begin_immediate
 from domain.entity.game_timeout import GameTimeout
 from domain.service.game_timeout_service import CHECK_INTERVAL, check_game_timeout
 
@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 async def check_timeouts(application):
     with Session.begin() as session:
+        # A web buy-in must not slip between the last check and automatic closure.
+        begin_immediate(session)
         game_id, messages, ended = check_game_timeout(
             session, datetime.now(timezone.utc), ANNOUNCE_GAME_DURATION
         )

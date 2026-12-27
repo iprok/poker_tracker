@@ -71,50 +71,48 @@ def get_tournament_details(tournament_id: int):
         if not tournament:
             raise HTTPException(status_code=404, detail="Tournament not found")
 
-        action_repo = PlayerTournamentActionRepository(session)
-        actions = action_repo.find_actions_by_tournament_id(tournament_id)
-
-        participants = []
-        for action in actions:
-            status = "Active"
-            if action.rank:
-                status = "Eliminated"
-            # It's hard to distinguish "Joined" vs "Active" if tournament started.
-            # If tournament hasn't started, everyone is "Registered"
-            if not tournament.is_shuffled:
-                status = "Registered"
-
-            participants.append(
-                PlayerTournamentStateResponse(
-                    player_id=action.player_id,
-                    username=action.player.username,
-                    name=action.player.name,
-                    rank=action.rank,
-                    table_number=action.table_number,
-                    position_number=action.position_number,
-                    duration_seconds=action.duration_seconds,
-                    created_at=action.created_at,
-                    ended_at=action.ended_at,
-                    status=status,
-                )
-            )
-
-        # Create base response first
-        base_model = TournamentResponse.from_domain(tournament)
-        model_dict = base_model.model_dump()
-
-        model_dict["participants"] = participants
-
-        # Also fill winners and total_players
-        model_dict["winners"] = [
-            f"{p.name or p.username}"
-            for p in sorted(
-                [p for p in participants if p.rank and p.rank <= 3],
-                key=lambda x: x.rank,
-            )
-        ]
-        model_dict["total_players"] = len(participants)
-
-        return TournamentDetailResponse(**model_dict)
+        return tournament_detail(session, tournament)
     finally:
         session.close()
+
+
+def tournament_detail(session, tournament: Tournament) -> TournamentDetailResponse:
+    actions = PlayerTournamentActionRepository(session).find_actions_by_tournament_id(
+        tournament.id
+    )
+
+    participants = []
+    for action in actions:
+        status = "Active"
+        if action.rank:
+            status = "Eliminated"
+        if not tournament.is_shuffled:
+            status = "Registered"
+
+        participants.append(
+            PlayerTournamentStateResponse(
+                player_id=action.player_id,
+                telegram_id=action.player.telegram_id,
+                username=action.player.username,
+                name=action.player.name,
+                rank=action.rank,
+                table_number=action.table_number,
+                position_number=action.position_number,
+                duration_seconds=action.duration_seconds,
+                created_at=action.created_at,
+                ended_at=action.ended_at,
+                status=status,
+            )
+        )
+
+    model_dict = TournamentResponse.from_domain(tournament).model_dump()
+    model_dict["participants"] = participants
+    model_dict["winners"] = [
+        f"{p.name or p.username}"
+        for p in sorted(
+            [p for p in participants if p.rank and p.rank <= 3],
+            key=lambda x: x.rank,
+        )
+    ]
+    model_dict["total_players"] = len(participants)
+    return TournamentDetailResponse(**model_dict)

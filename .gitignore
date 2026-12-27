@@ -26,6 +26,9 @@ build/
 *.log
 *.sqlite3
 *.db
+*.db-shm
+*.db-wal
+.coverage
 *.bak
 
 # Environment files

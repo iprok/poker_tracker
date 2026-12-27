@@ -1,6 +1,7 @@
 """Tournament management commands for the Telegram bot."""
 
-from datetime import datetime, timezone
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -35,6 +36,7 @@ class TournamentManagement:
         get_tournament_summary_use_case: GetTournamentSummaryUseCase,
         shuffle_players_use_case: ShufflePlayersUseCase,
         kick_player_use_case: KickPlayerUseCase,
+        write_transaction: Callable[[], AbstractContextManager[None]],
         notification_public_tournament_channel_service: NotificationPublicChannelService,
         notification_bot_channel_service: NotificationBotChannelService,
     ) -> None:
@@ -45,6 +47,7 @@ class TournamentManagement:
         self._get_tournament_summary_use_case = get_tournament_summary_use_case
         self._shuffle_players_use_case = shuffle_players_use_case
         self._kick_player_use_case = kick_player_use_case
+        self._write_transaction = write_transaction
         self._notification_public_tournament_channel_service = (
             notification_public_tournament_channel_service
         )
@@ -54,7 +57,8 @@ class TournamentManagement:
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
         try:
-            result = await self._shuffle_players_use_case.execute()
+            with self._write_transaction():
+                result = await self._shuffle_players_use_case.execute()
             tables = result["tables"]
 
             message = [
@@ -136,7 +140,8 @@ class TournamentManagement:
 
             player_data = PlayerData.from_telegram_user(update.effective_user)
 
-            tournament = await self._start_tournament_use_case.execute(player_data)
+            with self._write_transaction():
+                tournament = await self._start_tournament_use_case.execute(player_data)
             await self._notification_public_tournament_channel_service.notify(
                 context.bot,
                 f"Регистрация на 🏆 <b>Турнир #{tournament.id}</b> открыта.\n"
@@ -169,7 +174,8 @@ class TournamentManagement:
 
             player_data = PlayerData.from_telegram_user(update.effective_user)
 
-            tournament = await self._end_tournament_use_case.execute(player_data)
+            with self._write_transaction():
+                tournament = await self._end_tournament_use_case.execute(player_data)
 
             await self._notification_public_tournament_channel_service.notify(
                 context.bot,
@@ -201,7 +207,8 @@ class TournamentManagement:
 
             player_data = PlayerData.from_telegram_user(update.effective_user)
 
-            action = await self._register_player_use_case.execute(player_data)
+            with self._write_transaction():
+                action = await self._register_player_use_case.execute(player_data)
             await self._notification_public_tournament_channel_service.notify(
                 context.bot,
                 f"✅ Игрок <b>{action.get_player().get_name()}</b> (@{action.get_player().get_user_name()}) зарегистрирован в турнире!",
@@ -224,7 +231,8 @@ class TournamentManagement:
 
             player_data = PlayerData.from_telegram_user(update.effective_user)
 
-            action = await self._eliminate_player_use_case.execute(player_data)
+            with self._write_transaction():
+                action = await self._eliminate_player_use_case.execute(player_data)
 
             if not action:
                 await self._notification_public_tournament_channel_service.notify(
@@ -261,9 +269,10 @@ class TournamentManagement:
 
             target_telegram_id = int(context.match.group(1))
 
-            player, action = await self._kick_player_use_case.execute(
-                target_telegram_id
-            )
+            with self._write_transaction():
+                player, action = await self._kick_player_use_case.execute(
+                    target_telegram_id
+                )
 
             if not action:
                 await self._notification_public_tournament_channel_service.notify(

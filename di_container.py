@@ -1,3 +1,5 @@
+from contextlib import AbstractContextManager
+
 from sqlalchemy.orm import Session
 
 from config import CHANNEL_ID, CHANNEL_TOURNAMENT_ID
@@ -21,6 +23,7 @@ from domain.use_cases.Tournament.get_tournament_summary_use_case import (
 )
 from domain.use_cases.Tournament.shuffle_players_use_case import ShufflePlayersUseCase
 from domain.use_cases.Tournament.kick_player_use_case import KickPlayerUseCase
+from engine import write_transaction
 
 
 class DIContainer:
@@ -28,6 +31,10 @@ class DIContainer:
     def __init__(self, db_session: Session) -> None:
         self._db_session = db_session
         self._instances: dict = {}
+
+    def write_transaction(self) -> AbstractContextManager[None]:
+        """The transaction the tournament use cases must run in: they do not commit themselves."""
+        return write_transaction(self._db_session)
 
     def get_tournament_repository(self) -> TournamentRepository:
         if "tournament_repository" not in self._instances:

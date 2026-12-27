@@ -44,6 +44,7 @@ class TournamentResponse(BaseModel):
 
 class PlayerTournamentStateResponse(BaseModel):
     player_id: int
+    telegram_id: Optional[int] = None
     username: Optional[str] = None
     name: Optional[str] = None
     rank: Optional[int] = None
